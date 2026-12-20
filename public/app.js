@@ -480,20 +480,24 @@ function renderPins() {
     + (routePins.length ? '<div class="section-title">Routes</div>' + routePins.map((r) => routeCard(r, pinBuses)).join('') : '')
     || '<div class="empty intro">Search a route (like <b>60</b>) or a stop, then tap to pin it ' + icon('pin') + '</div>');
 }
+let pinsSeq = 0;
 async function refreshPins() {
   cachedAt = 0;
+  // pins can be reordered, removed or synced while we wait: keep the ids asked for, and draw only the newest refresh
+  const id = ++pinsSeq, ids = pins.map((p) => p.id);
   try {
     const [lists, buses] = await Promise.all([
-      Promise.all(pins.map((p) => api('/api/arrivals/' + encodeURIComponent(p.id)))),
+      Promise.all(ids.map((pid) => api('/api/arrivals/' + encodeURIComponent(pid)))),
       routePins.length ? api('/api/vehicles?routes=' + routePins.map((r) => encodeURIComponent(r.short)).join(',')) : [],
     ]);
+    if (id !== pinsSeq) return;
     pinRoutes = new Set([...lists.flat().map((a) => a.route), ...routePins.map((r) => r.short)]);
     syncRouteAlerts(); // no-op unless the routes or stops changed
     const old = cachedAt, now = Date.now() / 1000; // the service worker's offline copy: say how old it is, and drop buses long gone
-    pinLists = new Map(pins.map((p, i) => [p.id, old ? lists[i].filter((a) => a.time > now - 60) : lists[i]])); pinBuses = buses;
+    pinLists = new Map(ids.map((pid, i) => [pid, old ? lists[i].filter((a) => a.time > now - 60) : lists[i]])); pinBuses = buses;
     updatedAt = old || now; offline = !!old;
     renderPins();
-  } catch { offline = true; if (!updatedAt) renderPins(); } // never fetched: drop the loading placeholders
+  } catch { if (id !== pinsSeq) return; offline = true; if (!updatedAt) renderPins(); } // never fetched: drop the loading placeholders
   tick();
 }
 
@@ -771,8 +775,8 @@ const remember = (p) => store.set('recents', [p, ...recents().filter((r) => !(r.
 // "My location" is kept as here: true, so it re-locates you instead of reusing an old spot.
 const recentTrips = () => store.get('recentTrips', []);
 const tripName = (t) => `${t.from.name} → ${t.to.name}`;
-function rememberTrip() {
-  const end = (k) => { const name = $('#' + k).value; return name === 'My location' ? { name, here: true } : { name, lat: place[k].lat, lon: place[k].lon }; };
+function rememberTrip(ends) {
+  const end = (k) => { const { name, lat, lon } = ends[k]; return name === 'My location' ? { name, here: true } : { name, lat, lon }; };
   const t = { from: end('from'), to: end('to') };
   if (t.from.name === t.to.name) return;
   store.set('recentTrips', [t, ...recentTrips().filter((x) => tripName(x) !== tripName(t))].slice(0, 4));
@@ -844,16 +848,20 @@ function shiftTrips(dir) {
 }
 const canEarlier = () => (leaveMode === 'arrive' ? true : leaveMode === 'depart' && Math.min(...trips.map((r) => r.leave)) - 60 > Date.now() / 1000);
 
+let planSeq = 0;
 async function planTrip() {
   if (!place.from || !place.to) return;
+  // typing in From/To clears place, and a newer plan (swap, time change) may finish first: keep what this one asked for
+  const id = ++planSeq, ends = { from: { ...place.from, name: $('#from').value }, to: { ...place.to, name: $('#to').value } }, { from, to } = ends;
   clearTripMap();
   $('#trip').innerHTML = emptyMsg('Planning…');
   const t = $('#when').value ? Math.floor(new Date($('#when').value).getTime() / 1000) : 0;
   let r, wx;
-  try { [r, wx] = await Promise.all([api(`/api/plan?from=${place.from.lat},${place.from.lon}&to=${place.to.lat},${place.to.lon}&${leaveMode === 'arrive' ? 'arrive' : 'depart'}=${t}${accessible ? '&accessible=1' : ''}`), api('/api/weather').catch(() => null)]); }
-  catch { return ($('#trip').innerHTML = emptyMsg('Planning needs a connection.', true)); }
+  try { [r, wx] = await Promise.all([api(`/api/plan?from=${from.lat},${from.lon}&to=${to.lat},${to.lon}&${leaveMode === 'arrive' ? 'arrive' : 'depart'}=${t}${accessible ? '&accessible=1' : ''}`), api('/api/weather').catch(() => null)]); }
+  catch { if (id === planSeq) $('#trip').innerHTML = emptyMsg('Planning needs a connection.', true); return; }
+  if (id !== planSeq) return;
   if (!r || !r.length) return ($('#trip').innerHTML = leaveMode === 'arrive' && t ? emptyMsg(`Nothing gets there by ${clock(t)}.`) + `<div class="btnrow"><button class="btn" data-later>${icon('clock-plus')} Arrive 30 min later</button></div>` : emptyMsg('No route found. Try a different time or place.'));
-  trips = r; planEnds = { from: place.from, to: place.to }; rememberTrip(); // what "Show on map" draws walks to (place can change before the next plan)
+  trips = r; planEnds = ends; rememberTrip(ends); // what "Show on map" draws walks to (place can change before the next plan)
   $('#trip').innerHTML = (wx && wx.cold ? `<div class="wx">${icon('snowflake')} ${wx.temp}°F feels like ${wx.feels}°F · fewer walks, less waiting outside</div>` : '') + r.map((o, i) => tripCard(o, i)).join('')
     + `<div class="btnrow">${canEarlier() ? `<button class="btn" data-shift="-1">${icon('chevron-left')} Earlier</button>` : ''}<button class="btn" data-shift="1">Later ${icon('chevron-right')}</button></div>`
     + `<div class="btnrow"><button class="btn" data-savecommute>${icon('route')} Alert me when to leave for this trip</button></div>`;
@@ -863,7 +871,7 @@ let trips = [], planEnds = null;
 const firstRide = (i) => trips[i].legs.find((l) => l.type === 'ride');
 // l: a ride leg, nl: the ride leg after it (if any) and the walk between them, so a missed connection can be rescued
 const rideWatch = (l, nl, walkMins) => ({ ride: true, tripId: l.trip, alightStopId: l.alight.id, alightIdx: l.alight.idx, stopName: l.alight.name, route: l.route, headsign: l.headsign, minutes: 1,
-  ...(nl && { next: { tripId: nl.trip, boardStopId: nl.board.id, boardIdx: nl.boardIdx, walkSecs: walkMins * 60, route: nl.route, stopName: nl.board.name }, to: { lat: place.to.lat, lon: place.to.lon }, alightAt: { lat: l.alight.lat, lon: l.alight.lon } }) });
+  ...(nl && { next: { tripId: nl.trip, boardStopId: nl.board.id, boardIdx: nl.boardIdx, walkSecs: walkMins * 60, route: nl.route, stopName: nl.board.name }, to: { lat: planEnds.to.lat, lon: planEnds.to.lon }, alightAt: { lat: l.alight.lat, lon: l.alight.lon } }) });
 const rideLabel = (l) => (watching.has(rideKey({ ride: true, alightStopId: l.alight.id, tripId: l.trip })) ? `${icon('bell-ring')} Stop alert on` : `${icon('bus')} I'm on this bus`);
 // the native share sheet when there is one, else copy the link
 async function shareLink(url, title = 'My arrival', copied = 'Link copied') {
@@ -996,7 +1004,7 @@ $('#commutes').onclick = (e) => {
 };
 // Save the trip on screen as a commute: which days and hours to watch, and how long before you need to leave to be told
 function openCommuteSheet() {
-  const from = { ...place.from, name: $('#from').value }, to = { ...place.to, name: $('#to').value };
+  const from = { ...planEnds.from }, to = { ...planEnds.to }; // the trip on screen, even if From/To have been edited since
   const c = { name: `To ${to.name}`, days: [1, 2, 3, 4, 5], startMin: 420, endMin: 540, minutes: 5 };
   const { el, close } = sheetShell('', { mini: true });
   const draw = () => {

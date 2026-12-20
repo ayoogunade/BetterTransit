@@ -278,10 +278,13 @@ async function rideProgress(tripId) {
 async function arrivalsAt(stopId) {
   const now = Math.floor(Date.now() / 1000);
   const state = await realtimeState(), { byTrip, blocks } = state;
-  const localMidnight = Math.floor((now + TZ_OFFSET_SEC) / 86400) * 86400 - TZ_OFFSET_SEC;
-  const local = new Date((now + TZ_OFFSET_SEC) * 1000), services = activeServices(local), weekend = [0, 6].includes(local.getUTCDay());
-  const lastOf = lastTrips(stopId, services, dayOf(now)), out = [];
-  for (const st of stopTimesByStop[stopId] || []) {
+  const today = Math.floor((now + TZ_OFFSET_SEC) / 86400) * 86400 - TZ_OFFSET_SEC, out = [];
+  // Yesterday's service day too: its buses after midnight are timetabled past 24:00 (a 00:30 bus is 24:30 on the day before)
+  const days = [today, today - 86400].map((mid) => {
+    const local = new Date((mid + TZ_OFFSET_SEC) * 1000), services = activeServices(local);
+    return { localMidnight: mid, services, dow: local.getUTCDay(), weekend: [0, 6].includes(local.getUTCDay()), lastOf: lastTrips(stopId, services, dayOf(mid)) };
+  });
+  for (const { localMidnight, services, dow, weekend, lastOf } of days) for (const st of stopTimesByStop[stopId] || []) {
     const t = trips[st.trip];
     const sched = localMidnight + st.t;
     if (!t || !services.has(t.service_id) || sched < now - 3600 || sched > now + 3 * 3600) continue; // an hour back: late buses still count
@@ -289,7 +292,7 @@ async function arrivalsAt(stopId) {
     const base = { ...shape(st.trip, sched, false), sched, ...(idx === sts.length - 1 && { ends: true, ...(continuesAs(st.trip) && { continuesAs: continuesAs(st.trip) }) }), ...(lastOf.get(tripKey(t)) === st.trip && { last: true }) }; // ends: last stop, you can't board it
     const usual = history.usual(base.route, stopId, weekend, Math.floor(st.t / 3600) % 24); // how this bus tends to run at this hour
     if (usual) base.usual = usual;
-    Object.assign(base, busInfo(st.trip, state, local.getUTCDay())); // fleet number, accordion, fullness, or what past days say
+    Object.assign(base, busInfo(st.trip, state, dow)); // fleet number, accordion, fullness, or what past days say
     if (s && s.cancelled) { if (sched > now - 60) out.push({ ...base, cancelled: true }); continue; }
     const p = s && s.at.get(idx);
     if (p && p.skipped) { if (sched > now - 60) out.push({ ...base, skipped: true }); continue; }
@@ -445,15 +448,21 @@ const realTime = (t, near) => {
 async function planTrip(from, to, departAt, arriveBy = 0, accessible = false) {
   const now = Math.floor(Date.now() / 1000);
   const when = arriveBy ? Math.max(now, arriveBy - 2 * 3600) : departAt && departAt > now ? departAt : now;
-  const localMidnight = Math.floor((when + TZ_OFFSET_SEC) / 86400) * 86400 - TZ_OFFSET_SEC;
-  const services = activeServices(new Date((when + TZ_OFFSET_SEC) * 1000));
   const live = when - now < 2 * 3600 ? await liveTimes() : new Map(); // delays only matter for near-term trips
-  const abs = (t) => localMidnight + t, day = dayOf(when);
-  const opts = arriveBy ? plan.arriveBy(from, to, arriveBy - localMidnight, services, live, when - localMidnight, undefined, accessible) : plan.options(from, to, when - localMidnight, services, live, undefined, undefined, accessible);
-  const weekend = [0, 6].includes(new Date((when + TZ_OFFSET_SEC) * 1000).getUTCDay());
+  // Before 3 AM the day before's last buses are still out (timetabled past 24:00): plan on that service day first, and only when
+  // nothing is left on it, on today's (the first buses of the morning)
+  const midnight = Math.floor((when + TZ_OFFSET_SEC) / 86400) * 86400 - TZ_OFFSET_SEC;
+  let localMidnight, services, opts;
+  for (const mid of when - midnight < 3 * 3600 ? [midnight - 86400, midnight] : [midnight]) {
+    localMidnight = mid; services = activeServices(new Date((mid + TZ_OFFSET_SEC) * 1000));
+    opts = arriveBy ? plan.arriveBy(from, to, arriveBy - localMidnight, services, live, when - localMidnight, undefined, accessible) : plan.options(from, to, when - localMidnight, services, live, undefined, undefined, accessible);
+    if (opts.length) break;
+  }
+  const abs = (t) => localMidnight + t, day = dayOf(localMidnight), dow = new Date((localMidnight + TZ_OFFSET_SEC) * 1000).getUTCDay();
+  const weekend = [0, 6].includes(dow);
   const routeOf = (tid) => (routes[trips[tid].route_id] || {}).route_short_name;
   // today's buses only say something about trips later today; past days' patterns apply to any day
-  const state = when - now < 2 * 3600 && dayOf(when) === dayOf(now) ? await realtimeState() : NO_STATE, dow = new Date((when + TZ_OFFSET_SEC) * 1000).getUTCDay();
+  const state = when - now < 2 * 3600 && dayOf(when) === dayOf(now) ? await realtimeState() : NO_STATE;
   const cold = ((await weather()) || {}).cold; // deep cold: among near-equal options, least time outside first, then the safe-transfer swap
   return plan.preferSafe(plan.preferWarm(opts.map((r) => {
     const x = plan.transfers(r.legs, { route: routeOf, usual: (rt, stop, hour) => history.usual(rt, stop, weekend, hour) }); // per leg: stayOn / risk
@@ -713,9 +722,10 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/routemap') return json(res, Object.fromEntries((u.searchParams.get('routes') || '').split(',').filter(Boolean).slice(0, 80).map((r) => [r, routeMap(r)])), 200, req);
     if (p === '/api/routes') return json(res, search.routeList());
     const file = path.join(__dirname, 'public', p === '/' ? 'index.html' : p === '/login' ? 'login.html' : p);
-    if (!file.startsWith(path.join(__dirname, 'public')) || !fs.existsSync(file)) return json(res, { error: 'not found' }, 404);
+    // a folder (e.g. /vendor) is not found either: reading it as a file throws EISDIR, which would take the whole server down
+    if (!file.startsWith(path.join(__dirname, 'public')) || !fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return json(res, { error: 'not found' }, 404);
     res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
-    fs.createReadStream(file).pipe(res);
+    fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
   } catch (e) {
     console.error(e);
     json(res, { error: 'server error' }, 500);
