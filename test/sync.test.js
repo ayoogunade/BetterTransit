@@ -37,3 +37,12 @@ test('quiet hours sync between devices like the other settings, and get() reads 
   assert.deepStrictEqual(s.get('quietHours'), quiet);
   assert.strictEqual(s.get('nothingSetYet'), undefined);
 });
+
+test('every setting the app marks as synced is kept by the server (recent trips were silently dropped)', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+  const synced = JSON.parse(/const SYNCED = (\[[^\]]*\])/.exec(app)[1].replace(/'/g, '"'));
+  assert.deepStrictEqual(synced.filter((k) => !createSync(tmp()).KEYS.includes(k)), []);
+  const s = createSync(tmp());
+  s.merge({ recentTrips: { v: [{ from: { name: 'Home' }, to: { name: 'Work' } }], t: 3 } });
+  assert.deepStrictEqual(s.merge().recentTrips.v[0].to, { name: 'Work' });
+});
