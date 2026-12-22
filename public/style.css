@@ -46,7 +46,7 @@ input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .dirs button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .empty { color: var(--muted); padding: 10px 2px; font-size: 0.824rem; }
 .opt { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 0.824rem; margin: 10px 2px; }
-.opt select, .opt input[type=datetime-local] { width: auto; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); box-shadow: none; font-size: 0.824rem; }
+.opt input[type=datetime-local] { width: auto; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); box-shadow: none; font-size: 0.824rem; }
 .opt button { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 8px 12px; font-size: 0.824rem; }
 
 /* cards */
@@ -146,7 +146,6 @@ body.noscroll { overflow: hidden; }
 .btn .ic { margin-right: 4px; }
 .dirarrow .ic { width: 18px; height: 18px; fill: currentColor; }
 .dirs button .ic { width: 14px; height: 14px; }
-.opt > i { display: flex; } .opt > i .ic { width: 18px; height: 18px; }
 .mapbar #locate .ic, .mapbar #follow .ic, #swap .ic { width: 20px; height: 20px; }
 .mapbar #locate, .mapbar #follow, #swap { display: flex; align-items: center; justify-content: center; }
 .summary .ic { width: 22px; height: 22px; color: var(--muted); vertical-align: -0.2em; }
@@ -220,7 +219,6 @@ header { align-items: center; }
 .morebtn .ic { width: 18px; height: 18px; transition: transform .2s; }
 .card.open .morebtn .ic { transform: rotate(180deg); }
 .card.open .morebtn span { display: none; }
-.card h2 .stopbell.on { color: var(--accent); background: var(--accent-soft); }
 
 /* sorting pinned stops */
 .sorthead { display: flex; align-items: center; justify-content: space-between; }
@@ -239,7 +237,6 @@ header { align-items: center; }
 .eta.soon .n { background: var(--accent-soft); border-radius: 8px; padding: 0 7px; margin-right: -7px; }
 .watched { color: var(--accent); display: flex; flex: none; }
 .watched .ic { width: 16px; height: 16px; }
-.card h2 .dist .ic { width: 13px; height: 13px; vertical-align: -0.15em; }
 
 /* tab badge: alerts on your routes */
 .tabs button { position: relative; }
@@ -277,7 +274,6 @@ header { align-items: center; }
 .alabel { font-size: 0.706rem; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); padding: 14px 14px 6px; }
 .seg.wide { display: flex; margin: 0 14px 6px; }
 .seg.wide button { flex: 1; }
-.seg button.on, .seg.wide button.on { background: var(--accent); color: #fff; }
 .switch { position: relative; width: 44px; height: 26px; border-radius: 999px; background: var(--line); flex: none; transition: background .2s; }
 .switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: transform .2s; }
 .switch.on { background: var(--accent); }

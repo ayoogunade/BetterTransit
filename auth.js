@@ -3,8 +3,8 @@
 // (LOGIN_HASH, e.g. the one from `caddy hash-password`), so local dev is unchanged.
 // Every sign-in creates its own session (a random secret, stored only as a hash in data/sessions.json), so a lost phone can be
 // signed out from another device without changing the password.
-const fs = require('fs');
 const path = require('path');
+const { readJson, writeJson } = require('./jsonfile');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 
@@ -34,14 +34,11 @@ module.exports = function createAuth({ hash = process.env.LOGIN_HASH, file = FIL
   // tied to the hash, so changing the password signs every device out
   const fp = sha(hash);
   let sessions = []; // {id, th: sha256 of the secret, label, created, lastSeen}
-  try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (d.fp === fp) sessions = d.sessions; } catch {}
+  const d = readJson(file, null);
+  if (d && d.fp === fp) sessions = d.sessions;
   const fails = new Map(); // ip -> [timestamps]
 
-  const save = () => {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file + '.tmp', JSON.stringify({ fp, sessions }), { mode: 0o600 });
-    fs.renameSync(file + '.tmp', file);
-  };
+  const save = () => writeJson(file, { fp, sessions }, { atomic: true, mode: 0o600 });
   const alive = (s, now = Date.now()) => now - s.created < MAX_AGE * 1000;
   const readCookie = (req) => (req.headers.cookie || '').split(/;\s*/).find((c) => c.startsWith(COOKIE + '='))?.slice(COOKIE.length + 1) || '';
   const cookie = (value, secure) => `${COOKIE}=${value}; Path=/; Max-Age=${MAX_AGE}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;

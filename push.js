@@ -6,24 +6,28 @@
 // A fourth, {ride: true, tripId, alightStopId, alightIdx, ...}, rides along with one bus: "your stop is next" when it nears the stop you get off at.
 // With {next: {tripId, boardStopId, boardIdx, walkSecs, route}, to, alightAt} it also warns, once, if you will miss the connection, and re-plans.
 // Quiet hours (one setting, not a watch) silence standing stop watches and service alerts; ride, commute and one-off bells always go through.
-const fs = require('fs');
 const path = require('path');
 const webpush = require('web-push');
+const localClock = require('./clock');
+const { readJson, writeJson } = require('./jsonfile');
 
 const DIR = path.join(__dirname, 'data');
 const KEYS = path.join(DIR, 'vapid.json');
 const WATCHES = path.join(DIR, 'watches.json');
-const loadJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
-const save = (f, v) => { fs.mkdirSync(DIR, { recursive: true }); fs.writeFileSync(f, JSON.stringify(v)); };
 
 // Browsers only hand out subscriptions on their vendor's push service. Anything else would make the server POST to an address of the caller's choosing.
 const PUSH_HOSTS = ['googleapis.com', 'mozilla.com', 'push.apple.com', 'notify.windows.com'];
 const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+const validDays = (days) => Array.isArray(days) && days.length > 0 && days.every((d) => int(d, 0, 6)); // weekdays, 0 = Sunday
 // Local clock in Saskatoon: minute of the day and weekday (0 = Sunday). Shared by commutes and quiet hours.
 const localTime = (now, tz) => { const d = new Date((now + tz) * 1000); return { min: d.getUTCHours() * 60 + d.getUTCMinutes(), day: d.getUTCDay() }; };
+// whole minutes until t, never negative
+const minsUntil = (t, now) => Math.max(0, Math.round((t - now) / 60));
+// "Route 27 in 4 min" / "is due", with the headsign and stop under it
+const busNotice = (route, headsign, stopName, mins, live) => ({ title: `Route ${route} ${mins <= 0 ? 'is due' : `in ${mins} min`}`, body: `${headsign || ''} at ${stopName}${live ? '' : ' (scheduled)'}` });
 // Is this moment inside the quiet window? A window that crosses midnight belongs to the day it starts on. Malformed or off means not quiet; never throws.
 const quietAt = (q, now, tz) => {
-  if (!q || !q.on || !Array.isArray(q.days) || !q.days.length || !q.days.every((d) => int(d, 0, 6))) return false;
+  if (!q || !q.on || !validDays(q.days)) return false;
   if (!int(q.startMin, 0, 1439) || !int(q.endMin, 0, 1439) || q.startMin === q.endMin) return false;
   const { min, day } = localTime(now, tz);
   if (q.startMin < q.endMin) return q.days.includes(day) && min >= q.startMin && min < q.endMin;
@@ -52,7 +56,7 @@ function invalid(w) {
   } else if (w.commute) {
     if (typeof w.commuteId !== 'string' || !w.commuteId) return 'bad commute';
     if (!point(w.from) || !point(w.to)) return 'bad places';
-    if (!Array.isArray(w.days) || !w.days.length || !w.days.every((d) => int(d, 0, 6))) return 'bad days';
+    if (!validDays(w.days)) return 'bad days';
     if (!int(w.startMin, 0, 1439) || !int(w.endMin, 0, 1439) || w.endMin < w.startMin) return 'bad times';
   } else if (w.ride) {
     if (typeof w.tripId !== 'string' || !w.tripId || typeof w.alightStopId !== 'string' || !w.alightStopId) return 'bad ride';
@@ -64,14 +68,14 @@ function invalid(w) {
 }
 
 module.exports = function createPush({ arrivals, alerts = async () => [], progress = async () => null, plan = async () => [], weather = async () => null, tzOffsetSec = -6 * 3600, checkEveryMs = 20000, quiet = () => null }) {
-  let keys = loadJson(KEYS, null);
-  if (!keys) save(KEYS, (keys = webpush.generateVAPIDKeys()));
+  let keys = readJson(KEYS, null);
+  if (!keys) writeJson(KEYS, (keys = webpush.generateVAPIDKeys()));
   // Apple's push service rejects a made-up contact like mailto:local@localhost (403 BadJwtToken), so use a real URL
   webpush.setVapidDetails(process.env.PUSH_SUBJECT || 'https://github.com/ayoogunade/BetterTransit', keys.publicKey, keys.privateKey);
 
-  let watches = loadJson(WATCHES, []); // {sub, stopId, tripId, minutes, route, headsign, stopName} or {sub, stopId, standing, routes, minutes, stopName, sent}
+  let watches = readJson(WATCHES, []); // {sub, stopId, tripId, minutes, route, headsign, stopName} or {sub, stopId, standing, routes, minutes, stopName, sent}
   const same = (a, b) => a.sub.endpoint === b.sub.endpoint && (a.alightStopId || a.stopId) === (b.alightStopId || b.stopId) && !!a.ride === !!b.ride && !!a.alerts === !!b.alerts && a.tripId === b.tripId && a.commuteId === b.commuteId;
-  const clock = (t) => { const d = new Date((t + tzOffsetSec) * 1000), h = d.getUTCHours(); return `${h % 12 || 12}:${String(d.getUTCMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
+  const clock = (t) => localClock(t, tzOffsetSec);
   // watches that notify once per trip remember which ones, for six hours
   const prune = (w, now) => { w.sent ||= {}; for (const [trip, at] of Object.entries(w.sent)) if (now - at > 6 * 3600) delete w.sent[trip]; };
 
@@ -89,8 +93,7 @@ module.exports = function createPush({ arrivals, alerts = async () => [], progre
       if (a.cancelled || a.skipped || a.gone || a.ends) continue; // not coming, or not boardable here
       if (w.sent[a.trip] || a.time - now > w.minutes * 60 || a.time < now - 60) continue;
       w.sent[a.trip] = now;
-      const mins = Math.max(0, Math.round((a.time - now) / 60));
-      if (await send(w, { title: `Route ${a.route} ${mins <= 0 ? 'is due' : `in ${mins} min`}`, body: `${a.headsign || ''} at ${w.stopName}${a.live ? '' : ' (scheduled)'}` })) return false;
+      if (await send(w, busNotice(a.route, a.headsign, w.stopName, minsUntil(a.time, now), a.live))) return false;
     }
     return true;
   }
@@ -124,7 +127,7 @@ module.exports = function createPush({ arrivals, alerts = async () => [], progre
     prune(w, now);
     if (!ride || w.sent[ride.trip] || o.leave - now > w.minutes * 60) return true;
     w.sent[ride.trip] = now;
-    const mins = Math.max(0, Math.round((o.leave - now) / 60)), wx = await weather().catch(() => null);
+    const mins = minsUntil(o.leave, now), wx = await weather().catch(() => null);
     return !(await send(w, { title: `${mins <= 0 ? 'Leave now' : `Leave in ${mins} min`} for ${w.name || 'your commute'}`, body: `Route ${ride.route} ${ride.headsign || ''} from ${ride.board.name} at ${clock(ride.dep)} · arrive ${clock(o.arrive)}${ride.live ? '' : ' (scheduled)'}${ride.last ? ' · last bus' : ''}${wx && wx.cold ? ` · feels like ${wx.feels}°F` : ''}` }));
   }
 
@@ -186,14 +189,14 @@ module.exports = function createPush({ arrivals, alerts = async () => [], progre
       if (hit.time - now > w.minutes * 60) continue;
       // A countdown, not a single ping: the heads-up at your chosen minutes, again at 3 min, and once it's due. All three share one
       // tag, so each replaces the last on the lock screen instead of piling up.
-      const mins = Math.max(0, Math.round((hit.time - now) / 60)), step = mins <= 1 ? 2 : mins <= 3 ? 1 : 0;
+      const mins = minsUntil(hit.time, now), step = mins <= 1 ? 2 : mins <= 3 ? 1 : 0;
       if (w.step != null && step <= w.step) continue;
       w.step = step;
-      if (await send(w, { title: `Route ${w.route} ${mins <= 0 ? 'is due' : `in ${mins} min`}`, body: `${w.headsign || ''} at ${w.stopName}${hit.live ? '' : ' (scheduled)'}`, tag: `bus|${w.stopId}|${w.tripId}` })) { drop.add(w); continue; }
+      if (await send(w, { ...busNotice(w.route, w.headsign, w.stopName, mins, hit.live), tag: `bus|${w.stopId}|${w.tripId}` })) { drop.add(w); continue; }
       if (step === 2) drop.add(w);
     }
     watches = watches.filter((w) => !drop.has(w));
-    save(WATCHES, watches);
+    writeJson(WATCHES, watches);
   }
   let busy = false; // a slow pass must not overlap the next one, or the same bus would be announced twice
   setInterval(() => { if (busy) return; busy = true; check().catch((e) => console.error('push check', e.message)).finally(() => { busy = false; }); }, checkEveryMs).unref();
@@ -203,10 +206,10 @@ module.exports = function createPush({ arrivals, alerts = async () => [], progre
     watch(w) { // the app re-registers its watches on every launch: keep what this one already announced
       const old = watches.find((x) => same(x, w));
       if (old) for (const k of ['sent', 'since', 'rescued', 'sig', 'step']) if (old[k] != null) w[k] = old[k];
-      watches = watches.filter((x) => x !== old); watches.push(w); save(WATCHES, watches);
+      watches = watches.filter((x) => x !== old); watches.push(w); writeJson(WATCHES, watches);
     },
-    unwatch(w) { watches = watches.filter((x) => !same(x, w)); save(WATCHES, watches); },
-    dropSession(sid) { watches = watches.filter((x) => !sid || x.sid !== sid); save(WATCHES, watches); }, // a signed-out device stops getting pushes
+    unwatch(w) { watches = watches.filter((x) => !same(x, w)); writeJson(WATCHES, watches); },
+    dropSession(sid) { watches = watches.filter((x) => !sid || x.sid !== sid); writeJson(WATCHES, watches); }, // a signed-out device stops getting pushes
     has: (w) => watches.some((x) => same(x, w)),
     // Settings' "Send a test notification": one push straight to this device, ignoring quiet hours. Returns an error string or null.
     async test(sub) {
