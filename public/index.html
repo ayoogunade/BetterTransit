@@ -18,7 +18,7 @@
   <div id="livebar" class="livebar" role="status" hidden><i data-icon="wifi-off"></i> Live times unavailable · showing the schedule</div>
   <section id="pinned">
     <div id="ptr" aria-hidden="true"><i data-icon="refresh-cw"></i></div>
-    <div class="sbox"><i class="lead" data-icon="search"></i><input id="pin-search" type="search" placeholder="Search a route (60) or stop" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><div class="suggest" id="pin-suggest"></div></div>
+    <div class="sbox"><i class="lead" data-icon="search"></i><input id="pin-search" type="search" placeholder="Search a route (60) or stop" aria-label="Search a route or stop to pin" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><div class="suggest" id="pin-suggest"></div></div>
     <div id="pins"></div>
     <div id="nearby"></div>
   </section>
@@ -28,11 +28,11 @@
     <div class="places" id="places"></div>
     <div id="commutes"></div>
     <div class="route-inputs">
-      <div class="sbox"><i class="lead" data-icon="map-pin"></i><input id="from" type="search" placeholder="From: place, stop or bus line" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><div class="suggest" id="from-suggest"></div></div>
+      <div class="sbox"><i class="lead" data-icon="map-pin"></i><input id="from" type="search" placeholder="From: place, stop or bus line" aria-label="From" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><div class="suggest" id="from-suggest"></div></div>
       <button id="swap" title="Swap" aria-label="Swap from and to"><i data-icon="arrow-up-down"></i></button>
-      <div class="sbox"><i class="lead" data-icon="flag"></i><input id="to" type="search" placeholder="To: place, stop or bus line" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><div class="suggest" id="to-suggest"></div></div>
+      <div class="sbox"><i class="lead" data-icon="flag"></i><input id="to" type="search" placeholder="To: place, stop or bus line" aria-label="To" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><div class="suggest" id="to-suggest"></div></div>
     </div>
-    <div class="opt" id="leave"><button data-when="now" class="on">Leave now</button><button data-when="depart">Depart at</button><button data-when="arrive">Arrive by</button><input type="datetime-local" id="when" hidden></div>
+    <div class="opt" id="leave" role="group" aria-label="When"><button data-when="now" class="on" aria-pressed="true">Leave now</button><button data-when="depart" aria-pressed="false">Depart at</button><button data-when="arrive" aria-pressed="false">Arrive by</button><input type="datetime-local" id="when" aria-label="Date and time" hidden></div>
     <div class="opt quick" id="quick"><span>Leave in</span><button data-in="15">15 min</button><button data-in="30">30 min</button><button data-in="60">1 h</button></div>
     <div class="opt"><button id="acc" aria-pressed="false"><i data-icon="accessibility"></i> Accessible trips only</button></div>
     <div id="trip"></div>
@@ -40,8 +40,8 @@
 
   <section id="map" hidden>
     <div class="mapbar">
-      <div class="seg"><button data-mode="all">All</button><button data-mode="pins">My pins</button></div>
-      <input id="maproute" type="search" inputmode="numeric" placeholder="Route #" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <div class="seg" role="group" aria-label="Buses to show"><button data-mode="all">All</button><button data-mode="pins">My pins</button></div>
+      <input id="maproute" type="search" inputmode="numeric" placeholder="Route #" aria-label="Show one route on the map" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
       <button id="follow" title="Follow my bus" aria-label="Follow my bus" aria-pressed="false" hidden><i data-icon="navigation"></i></button>
       <button id="locate" title="My location" aria-label="My location"><i data-icon="locate-fixed"></i></button>
     </div>
@@ -52,8 +52,8 @@
   <section id="alerts" hidden></section>
 </main>
 
-<nav class="tabs">
-  <button data-tab="pinned" class="on"><i data-icon="pin"></i>Pinned</button>
+<nav class="tabs" aria-label="Sections">
+  <button data-tab="pinned" class="on" aria-current="page"><i data-icon="pin"></i>Pinned</button>
   <button data-tab="plan"><i data-icon="navigation"></i>Plan</button>
   <button data-tab="map"><i data-icon="map"></i>Map</button>
   <button data-tab="alerts"><i data-icon="triangle-alert"></i><span id="alert-badge" class="tabbadge"></span>Alerts</button>
