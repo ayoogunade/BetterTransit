@@ -46,6 +46,8 @@ const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: 'numeric'
 const etaText = (t) => { const m = Math.round((t - Date.now() / 1000) / 60); return m <= 0 ? 'Due' : m + ' min'; };
 const ageText = (sec) => (sec < 90 ? sec + 's' : Math.round(sec / 60) + 'm'); // how stale a bus position is
 const geoGranted = () => (navigator.permissions ? navigator.permissions.query({ name: 'geolocation' }).then((r) => r.state === 'granted', () => false) : Promise.resolve(false));
+// segmented toggles: highlight the chosen button(s) and tell screen readers which is pressed
+const markOn = (btns, isOn) => btns.forEach((b) => { const on = !!isOn(b); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
 const badge = (short, color) => `<span class="badge" style="background:#${esc(color || '444')}">${esc(short)}</span>`;
 // Snackbar above the tab bar, with an optional action (e.g. Undo)
 let snackTimer;
@@ -78,6 +80,7 @@ function tick() {
   const stale = !!updatedAt && (offline || s > 60); // countdowns are fading guesses: dim them and say when they're from
   u.textContent = offline ? 'Offline' + (updatedAt ? ' · as of ' + clock(updatedAt) : '') : stale ? 'As of ' + clock(updatedAt) : updatedAt ? 'Updated ' + ago(s) : '';
   u.classList.toggle('stale', offline || s > 60);
+  u.setAttribute('aria-label', u.textContent ? u.textContent + '. Refresh' : 'Refresh'); // the label would otherwise hide how fresh the times are
   document.body.classList.toggle('stale', stale);
 }
 setInterval(tick, 5000);
@@ -94,7 +97,7 @@ let pinRoutes = new Set();                   // routes serving pinned stops, plu
 // The open tab lives in the URL hash, so a reload or Home Screen relaunch comes back to it.
 const TABS = ['pinned', 'plan', 'map', 'alerts'];
 function showTab(t) {
-  $$('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
+  $$('.tabs button').forEach((b) => { b.classList.toggle('on', b.dataset.tab === t); if (b.dataset.tab === t) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   TABS.forEach((x) => ($('#' + x).hidden = x !== t));
   history.replaceState(history.state, '', '#' + t);
   if (t === 'map') loadLeaflet().then(() => { initMap(); map.invalidateSize(); refreshMap(); }, () => toast('Map unavailable'));
@@ -159,7 +162,10 @@ function searchBox({ input, box, kinds, empty, onPick }) {
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 180); });
   input.addEventListener('focus', () => { document.body.classList.add('typing'); setTimeout(() => input.scrollIntoView({ block: 'start', behavior: 'smooth' }), 250); run(); });
   input.addEventListener('blur', () => setTimeout(() => document.body.classList.remove('typing'), 400));
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && items[0]) { e.preventDefault(); pick(items[0]); } });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && items[0]) { e.preventDefault(); pick(items[0]); }
+    if (e.key === 'Escape' && box.innerHTML) { e.preventDefault(); e.stopPropagation(); clearTimeout(timer); close(); } // keeps an open sheet open
+  });
   box.addEventListener('click', (e) => {
     if (e.target.closest('[data-retry]')) return void run();
     const el = e.target.closest('[data-i]'); if (el) pick(items[+el.dataset.i]);
@@ -178,7 +184,10 @@ function sheetShell(html, { mini = false, onClose } = {}) {
   root.className = 'sheet' + (mini ? ' mini' : '');
   root.innerHTML = mini ? `<div class="panel">${html}</div>` : html;
   const el = mini ? root.firstChild : root;
+  const opener = document.activeElement;
+  el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.tabIndex = -1;
   document.body.append(root);
+  el.focus({ preventScroll: true }); // keyboard and screen reader users start inside the sheet
   document.body.classList.add('noscroll');
   history.pushState({ sheet: true }, '');
   const s = {
@@ -188,6 +197,7 @@ function sheetShell(html, { mini = false, onClose } = {}) {
       root.remove(); sheets.splice(sheets.indexOf(s), 1);
       if (!sheets.length) document.body.classList.remove('noscroll');
       if (!fromBack) { popSkip++; history.back(); }
+      if (opener?.isConnected && !opener.matches('input, textarea')) opener.focus({ preventScroll: true }); // back to what opened it (not a text box: that would pop the iPhone keyboard)
       onClose?.();
     },
   };
@@ -217,8 +227,8 @@ async function openStopSheet(route, { multi = false, isPinned = () => false, onS
     || otherMatches();
   const draw = () => {
     el.innerHTML = `<div class="sheet-bar"><div><b>Route ${esc(route.short)}</b><small>${esc(route.long || '')}${multi ? ' · tap stops to pin' : ' · choose a stop'}</small></div><button data-close class="done">Done</button></div>
-      <div class="dirs">${dirs.map((d, i) => `<button data-d="${i}" class="${i === sel ? 'on' : ''}">${icon('arrow-right')} ${esc(d.headsign)} <small>(${d.stops.length})</small></button>`).join('')}</div>
-      <div class="sheet-filter"><input type="search" placeholder="Filter ${dirs[sel].stops.length} stops" value="${esc(q)}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+      <div class="dirs">${dirs.map((d, i) => `<button data-d="${i}" class="${i === sel ? 'on' : ''}" aria-pressed="${i === sel}">${icon('arrow-right')} ${esc(d.headsign)} <small>(${d.stops.length})</small></button>`).join('')}</div>
+      <div class="sheet-filter"><input type="search" placeholder="Filter ${dirs[sel].stops.length} stops" aria-label="Filter stops" value="${esc(q)}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
       <div class="sheet-list">${rows()}</div>`;
     const input = el.querySelector('input');
     input.oninput = () => { q = input.value.trim().toLowerCase(); el.querySelector('.sheet-list').innerHTML = rows(); };
@@ -274,7 +284,7 @@ function openTimetableSheet(stop) {
   let seq = 0;
   async function load(d) {
     const id = ++seq, now = Date.now() / 1000;
-    $$('.dirs [data-day]', el).forEach((b) => b.classList.toggle('on', b.dataset.day === d)); pick.value = d;
+    markOn($$('.dirs [data-day]', el), (b) => b.dataset.day === d); pick.value = d;
     list.innerHTML = emptyMsg('Loading…');
     let g;
     try { g = await api(`/api/timetable/${encodeURIComponent(stop.id)}?date=${d}`); }
@@ -318,7 +328,7 @@ async function openRoutesSheet() {
   const count = () => `${sel.size} of ${allRoutes.length} routes shown on the map and in alerts`;
   el.innerHTML = `<div class="sheet-bar"><div><b>Routes to show</b><small id="rcount">${count()}</small></div><button data-close class="done">Done</button></div>
     <div class="dirs"><button data-act="all">Show all</button><button data-act="none">Hide all</button>${routePins.length ? '<button data-act="pinned">Only pinned routes</button>' : ''}</div>
-    <div class="sheet-filter"><input type="search" placeholder="Filter routes" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+    <div class="sheet-filter"><input type="search" placeholder="Filter routes" aria-label="Filter routes" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
     <div class="sheet-list">${rows()}</div>`;
   const list = el.querySelector('.sheet-list');
   const redraw = () => { list.innerHTML = rows(); el.querySelector('#rcount').textContent = count(); save(); };
@@ -825,7 +835,7 @@ let leaveMode = 'now';
 const setWhenAt = (ms) => { const d = new Date(ms); $('#when').value = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }; // the picker wants local time
 const setLeave = (mode) => {
   leaveMode = mode;
-  $$('#leave [data-when]').forEach((b) => b.classList.toggle('on', b.dataset.when === mode)); $('#when').hidden = mode === 'now';
+  markOn($$('#leave [data-when]'), (b) => b.dataset.when === mode); $('#when').hidden = mode === 'now';
   $('#quick span').textContent = mode === 'arrive' ? 'Arrive in' : 'Leave in';
   // default to the next half hour (arrive by: the one after, so there's time to get there)
   if (mode !== 'now' && !$('#when').value) setWhenAt(Math.ceil((Date.now() + (mode === 'arrive' ? 1800000 : 0) + 60000) / 1800000) * 1800000);
@@ -1134,7 +1144,7 @@ const busPopup = (b) => `<b>Route ${esc(b.route)} ${icon('arrow-right')} ${esc(b
 
 function syncSeg() {
   $('.mapbar [data-mode=all]').textContent = shown ? 'My routes' : 'All';
-  $$('.mapbar .seg button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mapMode && !$('#maproute').value)); }
+  markOn($$('.mapbar .seg button'), (b) => b.dataset.mode === mapMode && !$('#maproute').value); }
 function initMap() {
   if (map) return;
   const CITY = L.latLngBounds([52.05, -106.80], [52.23, -106.50]); // the map can't be panned or zoomed out beyond Saskatoon
@@ -1452,9 +1462,10 @@ $('#updated').onclick = () => { $('#updated').textContent = 'Refreshing…'; ref
     ptr.classList.remove('spin', 'ready'); ptr.style.height = '';
   });
 })();
-// Rows that act as buttons (role=button / switch) work from the keyboard too
+// Rows that act as buttons (role=button / switch) work from the keyboard too; Escape closes the top sheet
 document.addEventListener('keydown', (e) => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('[role=button], [role=switch]')) { e.preventDefault(); e.target.click(); }
+  if (e.key === 'Escape' && sheets.length) { e.preventDefault(); sheets.at(-1).close(); }
 });
 
 if (pins.length || routePins.length) $('#pins').innerHTML = skeleton(Math.min(4, pins.length + routePins.length)); // until the first fetch lands
