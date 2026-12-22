@@ -168,3 +168,22 @@ test('preferSafe also moves a ride that often never shows up behind a close alte
   const ghost = { arrive: 1000, legs: [{ type: 'ride', ghost: 40 }] }, ok = { arrive: 1180, legs: [{ type: 'ride' }] };
   assert.deepStrictEqual(plan.preferSafe([ghost, ok]), [ok, ghost]);
 });
+
+// ---- walking transfer between two nearby stops ----
+test('a transfer can walk to a nearby stop on another line, and the walk counts against the connection', () => {
+  // B and E are ~100 m apart across a street (within the 250 m transfer walk); the bus at E that leaves before you could walk there is skipped
+  const s = (id, lat, lon) => ({ stop_id: id, stop_lat: String(lat), stop_lon: String(lon), location_type: '0' });
+  const p = createPlanner({
+    stops: [s('A', 52.0, -106.6), s('B', 52.01, -106.6), s('E', 52.01, -106.5985), s('F', 52.02, -106.5985)],
+    trips: { t1: { service_id: 's' }, t2: { service_id: 's' }, t3: { service_id: 's' } },
+    tripStops: { t1: seq(['A', 'B'], [3600, 3900]), t3: seq(['E', 'F'], [3950, 4250]), t2: seq(['E', 'F'], [4000, 4300]) },
+  });
+  const r = p(at(52.0), { lat: 52.02, lon: -106.5985 }, 3500, services);
+  assert.deepStrictEqual(r.legs.map((l) => l.type + ':' + (l.trip || `${l.from || ''}>${l.to}`)), ['walk:>A', 'ride:t1', 'walk:B>E', 'ride:t2']);
+  const walk = r.legs[2].secs;
+  assert.ok(walk > 60 && walk < 100, `walk of ${walk}s`); // ~103 m at 1.2 m/s
+  assert.strictEqual(r.arrive, 4300);
+  // 100 s from getting off to the next bus, 86 of them walking: no slack left on a route that runs late
+  const x = p.transfers(r.legs, { route: () => '1', usual: () => ({ avg: 2, late: 30, n: 20 }) });
+  assert.deepStrictEqual(x[3], { risk: { late: 30, slackMins: 0, route: '1' } });
+});
