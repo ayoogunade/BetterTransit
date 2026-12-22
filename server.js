@@ -26,9 +26,10 @@ const read = (f) =>
 const toSecs = (t) => { const [h, m, s] = t.split(':').map(Number); return h * 3600 + m * 60 + s; };
 
 const lastCache = new Map(); // service day|stop -> Map(route|headsign -> its last trip), see lastTrips
-let stops, childrenOf, routes, trips, calendar, calDates, stopTimesByStop, tripStops, plan, shapes, routeMapCache;
+let stops, stopById, childrenOf, routes, trips, calendar, calDates, stopTimesByStop, tripStops, plan, shapes, routeMapCache;
 function loadStatic() {
   stops = read('stops.txt'); // includes hubs (location_type 1); arrivals() merges a hub's child stops
+  stopById = new Map(stops.map((s) => [s.stop_id, s])); // stopOf runs per stop of every trip shown and planned
   childrenOf = {};
   for (const s of stops) if (s.parent_station) (childrenOf[s.parent_station] ||= []).push(s.stop_id);
   routes = Object.fromEntries(read('routes.txt').map((r) => [r.route_id, r]));
@@ -334,7 +335,6 @@ async function nextStops() { // tripId -> {stop, time} of the first upcoming sto
 
 async function vehicles(routeFilter) {
   const next = await nextStops();
-  const stopName = (id) => (stops.find((x) => x.stop_id === id) || {}).stop_name;
   const out = [];
   for (const e of (await feed('Vehicle/VehiclePositions.pb')).entity) {
     const v = e.vehicle; if (!v || !v.position) continue;
@@ -350,7 +350,7 @@ async function vehicles(routeFilter) {
       age: Number(v.timestamp) ? Math.max(0, Math.round(Date.now() / 1000 - Number(v.timestamp))) : null, // seconds since the bus last reported
       bearing: lastBearing.has(id) ? lastBearing.get(id) : null,
       route: r.route_short_name, color: r.route_color, headsign: t.trip_headsign, occ: occOf(v), artic: isArtic(v.vehicle && v.vehicle.label),
-      next: n && { stop: stopName(n.stop), time: n.time },
+      next: n && { stop: (stopById.get(n.stop) || {}).stop_name, time: n.time },
     });
   }
   return out;
@@ -413,12 +413,17 @@ function routeMap(short) {
 }
 
 // ---------- trip planner / geocoding ----------
-const stopOf = (id) => stops.find((s) => s.stop_id === id) || { stop_id: id, stop_name: id };
+const stopOf = (id) => stopById.get(id) || { stop_id: id, stop_name: id };
 const nameOf = (id) => stopOf(id).stop_name;
-// tripId -> adjusted stop times (seconds since service-day midnight) from the realtime feed; null = cancelled
+// tripId -> adjusted stop times (seconds since service-day midnight) from the realtime feed; null = cancelled.
+// Built once per feed message: every plan (a commute re-plans each minute, a chat window comparison up to 13 times) and trip view reuses it.
+const liveCache = new WeakMap();
 async function liveTimes() {
+  const msg = await feed('TripUpdate/TripUpdates.pb');
+  if (liveCache.has(msg)) return liveCache.get(msg);
   const out = new Map();
-  for (const e of (await feed('TripUpdate/TripUpdates.pb')).entity) {
+  liveCache.set(msg, out);
+  for (const e of msg.entity) {
     const tu = e.tripUpdate; const sts = tu && tripStops[tu.trip.tripId];
     if (!sts) continue;
     if (tu.trip.scheduleRelationship === 3) { out.set(tu.trip.tripId, null); continue; } // CANCELED
@@ -487,7 +492,7 @@ async function sharedArrival(link) {
 function timetableFor(stopId, dateStr) {
   const day = dateStr ? timetable.parseDate(dateStr) : new Date(dayOf(Date.now() / 1000) + 'T00:00:00Z');
   if (!day) return { error: 'bad date' };
-  if (!stops.some((s) => s.stop_id === stopId)) return { error: 'not found' };
+  if (!stopById.has(stopId)) return { error: 'not found' };
   return { groups: timetable.build(stopId, activeServices(day), day.getTime() / 1000 - TZ_OFFSET_SEC) };
 }
 
@@ -558,7 +563,7 @@ const chatTools = {
     return { result: list.length ? list : 'No trips leave in that window', action: planAction(a, b, 'depart', start) };
   },
   async stop_arrivals({ stop_id }) {
-    if (!stops.some((s) => s.stop_id === stop_id)) throw new Error('unknown stop');
+    if (!stopById.has(stop_id)) throw new Error('unknown stop');
     const now = Date.now() / 1000, u = (x) => x && (x.late >= 30 ? `late ${x.late}% of the time` : Math.abs(x.avg) < 1 ? 'usually on time' : x.avg > 0 ? `usually ${x.avg} min late` : `usually ${-x.avg} min early`);
     return { stop: nameOf(stop_id), arrivals: (await arrivals(stop_id)).map((a) => ({
       route: a.route, toward: a.headsign, time: clockAt(a.time), in_minutes: Math.round((a.time - now) / 60), trip_id: a.trip,
@@ -586,7 +591,7 @@ const chatTools = {
     saved_places: sync.get('saved') || {}, commutes: (sync.get('commutes') || []).map((c) => ({ name: c.name, from: c.from.name, to: c.to.name, days: c.days, on: !c.off })),
   }),
   propose_pin_stop({ stop_id }) {
-    const s = stops.find((x) => x.stop_id === stop_id); if (!s) throw new Error('unknown stop');
+    const s = stopById.get(stop_id); if (!s) throw new Error('unknown stop');
     return { result: 'Button shown; the user taps it to pin', action: { type: 'pin_stop', stop: { id: s.stop_id, name: s.stop_name, lat: +s.stop_lat, lon: +s.stop_lon } } };
   },
   propose_pin_route({ route }) {
@@ -594,7 +599,7 @@ const chatTools = {
     return { result: 'Button shown; the user taps it to pin', action: { type: 'pin_route', route: { short: r.short, long: r.long, color: r.color } } };
   },
   propose_bus_alert({ stop_id, trip_id }) {
-    const t = trips[trip_id], s = stops.find((x) => x.stop_id === stop_id); if (!t || !s) throw new Error('unknown stop or trip');
+    const t = trips[trip_id], s = stopById.get(stop_id); if (!t || !s) throw new Error('unknown stop or trip');
     const r = routes[t.route_id] || {};
     return { result: 'Button shown; the user taps it to turn the alert on', action: { type: 'bus_alert', watch: { stopId: s.stop_id, stopName: s.stop_name, tripId: trip_id, route: r.route_short_name, headsign: t.trip_headsign } } };
   },
@@ -609,13 +614,34 @@ const chatTools = {
 const chat = require('./chat')({ tools: chatTools });
 
 // ---------- http ----------
+const gzipOk = (req) => /\bgzip\b/.test(req.headers['accept-encoding'] || '');
 const json =(res, data, code = 200, req) => {
   const body = Buffer.from(JSON.stringify(data));
-  const gz = req && body.length > 2048 && /\bgzip\b/.test(req.headers['accept-encoding'] || ''); // the route map is ~700 KB raw
-  res.writeHead(code, { 'content-type': 'application/json', ...(gz && { 'content-encoding': 'gzip' }) });
-  res.end(gz ? zlib.gzipSync(body) : body);
+  // the route map is ~700 KB raw: compress it on the thread pool, not the event loop (gzipSync held every other request for ~100 ms)
+  if (!req || body.length <= 2048 || !gzipOk(req)) { res.writeHead(code, { 'content-type': 'application/json' }); return res.end(body); }
+  zlib.gzip(body, (err, gz) => {
+    res.writeHead(code, { 'content-type': 'application/json', ...(!err && { 'content-encoding': 'gzip' }) });
+    res.end(err ? body : gz);
+  });
 };
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
+// App files, read and gzipped once per version and kept in memory (the shell is ~320 KB raw, ~95 KB gzipped). The service worker re-fetches
+// the whole shell in the background on every launch; with the ETag and no-cache the browser asks "changed?" and gets a body-less 304.
+const statics = new Map(); // file -> { mtime, etag, raw, gz }
+function sendStatic(req, res, file) {
+  const st = fs.statSync(file);
+  let f = statics.get(file);
+  if (!f || f.mtime !== st.mtimeMs) {
+    const raw = fs.readFileSync(file), text = /\.(html|js|css|json|svg)$/.test(file);
+    f = { mtime: st.mtimeMs, etag: `"${crypto.createHash('md5').update(raw).digest('hex')}"`, raw, gz: text ? zlib.gzipSync(raw) : null };
+    statics.set(file, f);
+  }
+  const head = { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', etag: f.etag, 'cache-control': 'no-cache', vary: 'accept-encoding' };
+  if (req.headers['if-none-match'] === f.etag) { res.writeHead(304, head); return res.end(); }
+  const gz = f.gz && gzipOk(req);
+  res.writeHead(200, { ...head, ...(gz && { 'content-encoding': 'gzip' }) });
+  res.end(gz ? f.gz : f.raw);
+}
 
 const search = require('./search')(() => ({ stops, routes, trips, tripStops }));
 const sync = require('./sync')();
@@ -713,9 +739,8 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/routemap') return json(res, Object.fromEntries((u.searchParams.get('routes') || '').split(',').filter(Boolean).slice(0, 80).map((r) => [r, routeMap(r)])), 200, req);
     if (p === '/api/routes') return json(res, search.routeList());
     const file = path.join(__dirname, 'public', p === '/' ? 'index.html' : p === '/login' ? 'login.html' : p);
-    if (!file.startsWith(path.join(__dirname, 'public')) || !fs.existsSync(file)) return json(res, { error: 'not found' }, 404);
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
-    fs.createReadStream(file).pipe(res);
+    if (!file.startsWith(path.join(__dirname, 'public')) || !fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return json(res, { error: 'not found' }, 404);
+    sendStatic(req, res, file);
   } catch (e) {
     console.error(e);
     json(res, { error: 'server error' }, 500);
