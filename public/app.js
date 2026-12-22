@@ -36,6 +36,8 @@ const api = (p) => fetch(p).then(signedOut).then((r) => {
   return r.json();
 });
 const post = (p, body) => fetch(p, { method: 'POST', body: JSON.stringify(body) }).then(signedOut);
+const postJson = (p, body) => post(p, body).then((r) => r.json());
+const uid = (fallback) => (crypto.randomUUID ? crypto.randomUUID() : String(fallback)); // randomUUID needs a secure context
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (s) => parseInt(s, 10);
 // Lucide icons as inline SVG (paths generated into icons-data.js by `npm run icons`). They follow the text colour and size (1em).
@@ -63,6 +65,8 @@ const leaveText = (t) => { const m = Math.round((t - Date.now() / 1000) / 60); r
 const etaHtml = (t, sub = '', cls = '') => `<span class="eta ${cls} ${t - Date.now() / 1000 < 180 ? 'soon' : ''}" data-eta="${t}"><span class="n">${etaText(t)}</span>${sub}</span>`;
 const liveDot = '<i class="pulse" role="img" aria-label="Live"></i>';
 const skeleton = (n) => Array.from({ length: n }, () => '<div class="card skel" aria-hidden="true"><i></i><i></i></div>').join('');
+// A sheet's top bar: title (HTML), optional subtitle line (HTML) and the close button
+const sheetBar = (title, sub = null, btn = 'Done', subId = null) => `<div class="sheet-bar">${sub == null ? `<b>${title}</b>` : `<div><b>${title}</b><small${subId ? ` id="${subId}"` : ''}>${sub}</small></div>`}<button data-close class="done">${btn}</button></div>`;
 // A loading / empty / error line in a list (text is HTML). retry: a Retry button (data-retry) that the list's click handler re-runs the load for
 const emptyMsg = (text, retry = false) => `<div class="empty pad">${text}${retry ? `<button class="retry" data-retry>${icon('refresh-cw')} Retry</button>` : ''}</div>`;
 const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
@@ -114,7 +118,7 @@ const subOf = (it) => (it.kind === 'route' ? it.long : it.sub);
 // onPick(item, ctx): ctx.close(), ctx.coords(item) -> item with lat/lon, ctx.drill(route, onStop) -> browse a route's stops
 function searchBox({ input, box, kinds, empty, onPick }) {
   let items = [], seq = 0, timer;
-  let session = crypto.randomUUID ? crypto.randomUUID() : String(Math.random()); // groups keystrokes for Google billing
+  let session = uid(Math.random()); // groups keystrokes for Google billing
   const render = (list) => {
     items = list;
     box.innerHTML = list.map((it, i) => `<div class="sg" role="button" tabindex="0" data-i="${i}"><span class="ico">${KIND_ICON[it.kind]()}</span><span class="t"><b>${esc(titleOf(it))}</b><small>${esc(subOf(it))}</small></span>${onPick.pinsOnly ? `<span class="add">${icon('plus')}</span>` : ''}</div>`).join('');
@@ -154,7 +158,7 @@ function searchBox({ input, box, kinds, empty, onPick }) {
   };
   const pick = async (it) => {
     await onPick(it, ctx);
-    if (it.kind === 'place') session = crypto.randomUUID ? crypto.randomUUID() : String(Math.random()); // session ends once a place is chosen
+    if (it.kind === 'place') session = uid(Math.random()); // session ends once a place is chosen
   };
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 180); });
   input.addEventListener('focus', () => { document.body.classList.add('typing'); setTimeout(() => input.scrollIntoView({ block: 'start', behavior: 'smooth' }), 250); run(); });
@@ -199,7 +203,7 @@ function sheetShell(html, { mini = false, onClose } = {}) {
 // Full-screen list of every stop on a route (one tab per direction, with a filter box). One scroll area only, so it scrolls
 // reliably on iOS. multi: stays open so you can pin several stops (onStop toggles); otherwise picking a stop closes it.
 async function openStopSheet(route, { multi = false, isPinned = () => false, onStop }) {
-  const bar = `<div class="sheet-bar"><b>Route ${esc(route.short)}</b><button data-close class="done">Done</button></div>`;
+  const bar = sheetBar(`Route ${esc(route.short)}`);
   const { el, close } = sheetShell(bar + emptyMsg('Loading stops…'));
   let dirs, sel = 0, q = '';
   const load = async () => {
@@ -216,7 +220,7 @@ async function openStopSheet(route, { multi = false, isPinned = () => false, onS
     .map(({ st, i }) => `<div class="sg" role="button" tabindex="0" data-s="${i}"><span class="ico">${icon('signpost')}</span><span class="t"><b>${esc(st.name)}</b><small>${esc(st.sub)}</small></span><span class="mark ${multi && isPinned(st) ? 'on' : ''}">${multi ? icon(isPinned(st) ? 'check' : 'plus') : ''}</span></div>`).join('')
     || otherMatches();
   const draw = () => {
-    el.innerHTML = `<div class="sheet-bar"><div><b>Route ${esc(route.short)}</b><small>${esc(route.long || '')}${multi ? ' · tap stops to pin' : ' · choose a stop'}</small></div><button data-close class="done">Done</button></div>
+    el.innerHTML = `${sheetBar(`Route ${esc(route.short)}`, `${esc(route.long || '')}${multi ? ' · tap stops to pin' : ' · choose a stop'}`)}
       <div class="dirs">${dirs.map((d, i) => `<button data-d="${i}" class="${i === sel ? 'on' : ''}">${icon('arrow-right')} ${esc(d.headsign)} <small>(${d.stops.length})</small></button>`).join('')}</div>
       <div class="sheet-filter"><input type="search" placeholder="Filter ${dirs[sel].stops.length} stops" value="${esc(q)}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
       <div class="sheet-list">${rows()}</div>`;
@@ -242,7 +246,7 @@ async function openStopSheet(route, { multi = false, isPinned = () => false, onS
 
 // Full-screen timeline of one trip: clock time and "+N min" (from the next stop) at every stop. stopId highlights the stop you tapped from.
 async function openTripSheet(tripId, stopId) {
-  const bar = '<div class="sheet-bar"><b>Trip</b><button data-close class="done">Done</button></div>';
+  const bar = sheetBar('Trip');
   const { el, close } = sheetShell(bar + emptyMsg('Loading trip…'));
   el.onclick = (e) => { if (e.target.closest('[data-close]')) close(); else if (e.target.closest('[data-retry]')) load(); };
   async function load() {
@@ -254,7 +258,7 @@ async function openTripSheet(tripId, stopId) {
     const next = t.stops.findIndex((x) => x.time > now - 30), first = next < 0 ? t.stops.length - 1 : next, base = t.stops[first].time;
     const rows = t.stops.map((x, i) => `<div class="sg ${i < first ? 'past' : ''} ${x.id === stopId ? 'here' : ''}" ${i === first ? 'data-first' : ''}><span class="t"><b>${esc(x.name)}</b></span>
       <span class="when"><b>${clock(x.time)}</b>${i < first ? '' : `<small>+${Math.round((x.time - base) / 60)} min</small>`}</span></div>`).join('');
-    el.innerHTML = `<div class="sheet-bar"><div><b>${badge(t.route, t.color)} ${icon('arrow-right')} ${esc(t.headsign)}</b><small>${[t.cancelled ? 'Cancelled' : t.live ? 'Live times' : 'Scheduled times', ...busBits(t), 'from next stop'].filter(Boolean).join(' · ')}</small></div><button data-close class="done">Done</button></div>
+    el.innerHTML = `${sheetBar(`${badge(t.route, t.color)} ${icon('arrow-right')} ${esc(t.headsign)}`, [t.cancelled ? 'Cancelled' : t.live ? 'Live times' : 'Scheduled times', ...busBits(t), 'from next stop'].filter(Boolean).join(' · '))}
       <div class="sheet-list">${rows}</div>`;
     const list = el.querySelector('.sheet-list'), row = list.querySelector('[data-first]');
     if (row) list.scrollTop = row.getBoundingClientRect().top - list.getBoundingClientRect().top;
@@ -267,7 +271,7 @@ const ymd = (ms) => new Date(ms).toLocaleDateString('en-CA', { timeZone: 'Americ
 function openTimetableSheet(stop) {
   const { el, close } = sheetShell('');
   const today = ymd(Date.now()), tomorrow = ymd(Date.now() + 864e5);
-  el.innerHTML = `<div class="sheet-bar"><div><b>Timetable</b><small>${esc(stop.name)}</small></div><button data-close class="done">Done</button></div>
+  el.innerHTML = `${sheetBar('Timetable', esc(stop.name))}
     <div class="dirs"><button data-day="${today}">Today</button><button data-day="${tomorrow}">Tomorrow</button><input type="date" value="${today}" aria-label="Pick a date"></div>
     <div class="sheet-list"></div>`;
   const list = el.querySelector('.sheet-list'), pick = el.querySelector('input');
@@ -304,7 +308,7 @@ function applyRouteFilter() {
   if (!$('#alerts').hidden) refreshAlerts();
 }
 async function openRoutesSheet() {
-  const bar = '<div class="sheet-bar"><b>Routes to show</b><button data-close class="done">Done</button></div>';
+  const bar = sheetBar('Routes to show');
   const { el, close } = sheetShell(bar + emptyMsg('Loading routes…'), { onClose: applyRouteFilter });
   el.onclick = (e) => { if (e.target.closest('[data-close]')) close(); else if (e.target.closest('[data-retry]')) { close(); openRoutesSheet(); } };
   try { allRoutes ||= await api('/api/routes'); }
@@ -316,7 +320,7 @@ async function openRoutesSheet() {
     .map((r) => `<div class="sg ${sel.has(r.short) ? '' : 'off'}" role="button" tabindex="0" aria-pressed="${sel.has(r.short)}" data-r="${esc(r.short)}">${badge(r.short, r.color)}<span class="t"><b>${esc(r.long)}</b></span><span class="mark ${sel.has(r.short) ? 'on' : ''}">${sel.has(r.short) ? icon('check') : ''}</span></div>`).join('')
     || emptyMsg('No routes match.');
   const count = () => `${sel.size} of ${allRoutes.length} routes shown on the map and in alerts`;
-  el.innerHTML = `<div class="sheet-bar"><div><b>Routes to show</b><small id="rcount">${count()}</small></div><button data-close class="done">Done</button></div>
+  el.innerHTML = `${sheetBar('Routes to show', count(), 'Done', 'rcount')}
     <div class="dirs"><button data-act="all">Show all</button><button data-act="none">Hide all</button>${routePins.length ? '<button data-act="pinned">Only pinned routes</button>' : ''}</div>
     <div class="sheet-filter"><input type="search" placeholder="Filter routes" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
     <div class="sheet-list">${rows()}</div>`;
@@ -356,7 +360,7 @@ const addRoutePin = (r) => {
   if (!routePins.some((p) => p.short === r.short)) routePins.push({ short: r.short, long: r.long, color: r.color });
   store.set('routePins', routePins); $('#pin-search').value = ''; refreshPins();
 };
-const pinSearch = searchBox({
+searchBox({
   input: $('#pin-search'), box: $('#pin-suggest'), kinds: 'route,stop',
   onPick: Object.assign((it, ctx) => { it.kind === 'route' ? addRoutePin(it) : addStopPin(it); ctx.close(); }, { pinsOnly: true }),
 });
@@ -364,6 +368,7 @@ const pinSearch = searchBox({
 const watchKey = (stop, trip) => stop + '|' + trip;
 const openStops = new Set(); // pinned stop cards the user has expanded (kept across the 20s refresh)
 const ALERT_MINS = [3, 5, 10, 15];
+const minsSeg = (sel, label) => `<div class="seg wide" role="group" aria-label="${label}">${ALERT_MINS.map((n) => `<button data-mins="${n}" class="${n === sel ? 'on' : ''}" aria-pressed="${n === sel}">${n} min</button>`).join('')}</div>`;
 // How sure we are about a bus, in words: cancelled / detour / just left / signal lost / not tracked, else stops away and late/early/on time
 const isComing = (a) => !a.cancelled && !a.skipped && !a.gone;
 const canBoard = (a) => isComing(a) && !a.ends; // a trip ending at this stop only drops off
@@ -535,6 +540,7 @@ const pushFail = (err) => toast(err.message === 'timeout' ? 'Notifications unava
 // (N defaults to the stop's alert minutes, else 5). Toggles; returns once done.
 // A ride watch ({ride: true, alightStopId, ...}, see rideWatch) is the same toggle: "your stop is next" while you are on that bus.
 const rideKey = (w) => (w.ride ? 'ride|' : '') + watchKey(w.alightStopId || w.stopId, w.tripId);
+const legKey = (l) => rideKey({ ride: true, alightStopId: l.alight.id, tripId: l.trip }); // a plan leg's "I'm on this bus" alert
 async function toggleWatch(w) {
   const k = rideKey(w), on = watching.has(k), minutes = w.minutes || stopAlerts[w.stopId] || 5;
   try {
@@ -593,10 +599,10 @@ function openAlertSheet(stop, arrivals) {
   const { el, close } = sheetShell('', { mini: true, onClose: () => { renderPins(); if (nearbyData) renderNearby(); } });
   const draw = () => {
     const list = arrivals().filter((a) => atStop(stop.id, a.route) && isComing(a) && a.time > Date.now() / 1000 - 30).slice(0, 6), standing = stop.id in stopAlerts;
-    el.innerHTML = `<div class="sheet-bar"><div><b>Alerts</b><small>${esc(stopName(stop))}</small></div><button data-close class="done">Done</button></div>
+    el.innerHTML = `${sheetBar('Alerts', esc(stopName(stop)))}
       <div class="sheet-list">
         <div class="alabel">Notify me before the bus arrives</div>
-        <div class="seg wide" role="group" aria-label="Minutes before">${ALERT_MINS.map((n) => `<button data-mins="${n}" class="${n === mins ? 'on' : ''}" aria-pressed="${n === mins}">${n} min</button>`).join('')}</div>
+        ${minsSeg(mins, 'Minutes before')}
         ${pinned ? `<div class="sg" role="switch" tabindex="0" aria-checked="${standing}" data-standing><span class="ico">${icon('bell-ring')}</span><span class="t"><b>Every bus at this stop</b><small>On the routes you show, until you turn it off</small></span><span class="switch ${standing ? 'on' : ''}"></span></div>` : ''}
         <div class="alabel">${pinned ? 'Or just one bus' : 'Pick a bus'}</div>
         ${list.map((a, i) => { const on = watching.has(watchKey(stop.id, a.trip)); return `<div class="sg" role="button" tabindex="0" aria-pressed="${on}" data-w="${i}">${badge(a.route, a.color)}<span class="t"><b>${esc(a.headsign)}</b><small>${clock(a.time)} · ${etaText(a.time)}</small></span><span class="mark ${on ? 'on' : ''}">${icon(on ? 'check' : 'bell')}</span></div>`; }).join('') || emptyMsg('No upcoming buses')}
@@ -626,7 +632,7 @@ function openStopEditSheet(id) {
   const routeRows = () => routes.map((r) => { const on = sel.has(r.route); return `<div class="sg ${on ? '' : 'off'}" role="button" tabindex="0" aria-pressed="${on}" data-r="${esc(r.route)}">${badge(r.route, r.color)}<span class="t"><b>${esc(r.heads.join(' · '))}</b></span><span class="mark ${on ? 'on' : ''}">${on ? icon('check') : ''}</span></div>`; }).join('')
     || emptyMsg('No buses stop here today.');
   const draw = () => {
-    el.innerHTML = `<div class="sheet-bar"><div><b>Stop settings</b><small>${esc(p.name)}</small></div><button data-close class="done">Cancel</button></div>
+    el.innerHTML = `${sheetBar('Stop settings', esc(p.name), 'Cancel')}
       <div class="sheet-list cform">
         <label class="alabel" for="snick">Nickname</label><input id="snick" type="text" value="${esc(nick)}" placeholder="${esc(p.name)}" maxlength="40" autocomplete="off">
         <div class="alabel">Routes on this card</div>
@@ -864,7 +870,7 @@ const firstRide = (i) => trips[i].legs.find((l) => l.type === 'ride');
 // l: a ride leg, nl: the ride leg after it (if any) and the walk between them, so a missed connection can be rescued
 const rideWatch = (l, nl, walkMins) => ({ ride: true, tripId: l.trip, alightStopId: l.alight.id, alightIdx: l.alight.idx, stopName: l.alight.name, route: l.route, headsign: l.headsign, minutes: 1,
   ...(nl && { next: { tripId: nl.trip, boardStopId: nl.board.id, boardIdx: nl.boardIdx, walkSecs: walkMins * 60, route: nl.route, stopName: nl.board.name }, to: { lat: place.to.lat, lon: place.to.lon }, alightAt: { lat: l.alight.lat, lon: l.alight.lon } }) });
-const rideLabel = (l) => (watching.has(rideKey({ ride: true, alightStopId: l.alight.id, tripId: l.trip })) ? `${icon('bell-ring')} Stop alert on` : `${icon('bus')} I'm on this bus`);
+const rideLabel = (l) => (watching.has(legKey(l)) ? `${icon('bell-ring')} Stop alert on` : `${icon('bus')} I'm on this bus`);
 // the native share sheet when there is one, else copy the link
 async function shareLink(url, title = 'My arrival', copied = 'Link copied') {
   if (navigator.share) return void (await navigator.share({ title, url }).catch(() => {}));
@@ -882,7 +888,7 @@ $('#trip').onclick = async (e) => {
   if (b?.dataset.ride) {
     const [o, j] = b.dataset.ride.split(':').map(Number), legs = trips[o].legs, l = legs[j], after = legs.slice(j + 1), ni = after.findIndex((x) => x.type === 'ride');
     await toggleWatch(rideWatch(l, ni < 0 ? null : after[ni], after.slice(0, Math.max(ni, 0)).reduce((n, x) => n + x.mins, 0)));
-    const k = rideKey({ ride: true, alightStopId: l.alight.id, tripId: l.trip }), on = watching.has(k);
+    const k = legKey(l), on = watching.has(k);
     setRideEnd(k, on && l.arr);
     if (on && navigator.wakeLock) toast(`Will tell you when ${l.alight.name} is next · screen stays on`);
     b.classList.toggle('on', on);
@@ -891,7 +897,7 @@ $('#trip').onclick = async (e) => {
   }
   if (b?.dataset.share) {
     const [o, j] = b.dataset.share.split(':').map(Number), l = trips[o].legs[j];
-    try { const { url } = await post('/api/share', { tripId: l.trip, alightIdx: l.alight.idx, toName: l.alight.name }).then((r) => r.json()); await shareLink(url); }
+    try { const { url } = await postJson('/api/share', { tripId: l.trip, alightIdx: l.alight.idx, toName: l.alight.name }); await shareLink(url); }
     catch { toast('Could not share'); }
     return;
   }
@@ -915,7 +921,9 @@ const setRideEnd = (k, at) => {
   if (at) rideEnds[k] = at;
   store.set('rideEnds', rideEnds); keepAwake();
 };
-const riding = () => Object.entries(rideEnds).some(([k, t]) => watching.has(k) && t > Date.now() / 1000 - 300);
+// rides that are switched on and not over (5 min grace after getting off)
+const activeRides = () => Object.keys(rideEnds).filter((k) => watching.has(k) && rideEnds[k] > Date.now() / 1000 - 300);
+const riding = () => activeRides().length > 0;
 async function keepAwake() {
   const want = riding() && !document.hidden;
   if (want && !wakeLock && !waking && navigator.wakeLock) {
@@ -927,7 +935,7 @@ async function keepAwake() {
 // "4 stops to go · off at 5:12" on each ride leg you're on, from the bus's live position (else the timetable)
 async function refreshRides() {
   await Promise.all($$('#trip [data-left]').map(async (el) => {
-    const [o, j] = el.dataset.left.split(':').map(Number), l = trips[o]?.legs[j], k = l && rideKey({ ride: true, alightStopId: l.alight.id, tripId: l.trip });
+    const [o, j] = el.dataset.left.split(':').map(Number), l = trips[o]?.legs[j], k = l && legKey(l);
     if (!l || !watching.has(k)) return void (el.hidden = true);
     let t; try { t = await api('/api/trip/' + encodeURIComponent(l.trip)); } catch { return; }
     const now = Date.now() / 1000, off = t.stops[l.alight.idx];
@@ -952,7 +960,7 @@ function tripCard(r, i) {
     ? `<div class="tw">${icon('footprints')} ${l.mins} min</div>`
     : `${l.stayOn ? `<div class="tw">${icon('repeat')} Stay on: becomes Route ${esc(l.route)} to ${esc(l.headsign)}</div>` : ''}${l.risk ? `<div class="tw warn">${icon('triangle-alert')} Tight transfer: the ${esc(l.risk.route)} is 3+ min late ${l.risk.late}% of the time here</div>` : ''}${l.ghost ? `<div class="tw warn">${icon('ghost')} ${ghostText(l.ghost)} on this run</div>` : ''}<div class="ride" style="--c:#${esc(l.color || '444')}">${stopRow(l.dep, l.from)}
         <div class="tb">${badge(l.route, l.color)}<span class="hs">${esc(l.headsign)}</span>${l.live ? `<span class="live">${liveDot}live</span>` : ''}${l.last ? lastBus : ''}<small>${[`${Math.round((l.arr - l.dep) / 60)} min`, `${l.stops} ${icon('signpost')}`, ...busBits(l)].filter(Boolean).join(' · ')}</small>
-          ${l.alight ? `<div class="left" data-left="${i}:${j}" role="status" hidden></div><div class="rbtns"><button class="btn rbtn ${watching.has(rideKey({ ride: true, alightStopId: l.alight.id, tripId: l.trip })) ? 'on' : ''}" data-ride="${i}:${j}">${rideLabel(l)}</button><button class="btn rbtn" data-share="${i}:${j}">${icon('share-2')} Share arrival</button></div>` : ''}</div>
+          ${l.alight ? `<div class="left" data-left="${i}:${j}" role="status" hidden></div><div class="rbtns"><button class="btn rbtn ${watching.has(legKey(l)) ? 'on' : ''}" data-ride="${i}:${j}">${rideLabel(l)}</button><button class="btn rbtn" data-share="${i}:${j}">${icon('share-2')} Share arrival</button></div>` : ''}</div>
         ${stopRow(l.arr, l.to)}</div>`).join('');
   // the bus you catch first: pin its stop or get an alert before it arrives there
   const first = rides[0], act = first && first.trip ? `<div class="btnrow"><button class="btn ${isStopPinned(first.board) ? 'on' : ''}" data-tpin="${i}">${tripPinLabel(first)}</button>
@@ -968,6 +976,9 @@ function tripCard(r, i) {
 let commutes = store.get('commutes', []); // {id, name, from: {lat, lon, name}, to: {lat, lon, name}, days: [0-6], startMin, endMin, minutes, off}
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const daySeg = (days) => `<div class="seg wide" role="group" aria-label="Days">${[1, 2, 3, 4, 5, 6, 0].map((d) => `<button data-day="${d}" class="${days.includes(d) ? 'on' : ''}" aria-pressed="${days.includes(d)}">${DAYS[d]}</button>`).join('')}</div>`;
+// From/Until time pickers (#<prefix>start, #<prefix>end) editing o.startMin / o.endMin, in minutes after midnight
+const timeRange = (prefix, o) => `<div class="trow"><input id="${prefix}start" type="time" value="${hhmm(o.startMin)}" aria-label="From"><span>and</span><input id="${prefix}end" type="time" value="${hhmm(o.endMin)}" aria-label="Until"></div>`;
+const bindTimeRange = (el, prefix, o) => ['start', 'end'].forEach((k) => (el.querySelector(`#${prefix}${k}`).onchange = (e) => { if (e.target.value) o[k + 'Min'] = fromHhmm(e.target.value); }));
 const toggleDay = (days, d) => days.includes(d) ? days.filter((x) => x !== d) : [...days, d];
 const minText = (m) => new Date(2000, 0, 1, 0, m).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -1000,20 +1011,19 @@ function openCommuteSheet() {
   const c = { name: `To ${to.name}`, days: [1, 2, 3, 4, 5], startMin: 420, endMin: 540, minutes: 5 };
   const { el, close } = sheetShell('', { mini: true });
   const draw = () => {
-    el.innerHTML = `<div class="sheet-bar"><div><b>Commute alerts</b><small>${esc(from.name)} ${icon('arrow-right')} ${esc(to.name)}</small></div><button data-close class="done">Cancel</button></div>
+    el.innerHTML = `${sheetBar('Commute alerts', `${esc(from.name)} ${icon('arrow-right')} ${esc(to.name)}`, 'Cancel')}
       <div class="sheet-list cform">
         <label class="alabel" for="cname">Name</label><input id="cname" type="text" value="${esc(c.name)}" maxlength="40" autocomplete="off">
         <div class="alabel">Days</div>
         ${daySeg(c.days)}
         <div class="alabel">Alert me between</div>
-        <div class="trow"><input id="cstart" type="time" value="${hhmm(c.startMin)}" aria-label="From"><span>and</span><input id="cend" type="time" value="${hhmm(c.endMin)}" aria-label="Until"></div>
+        ${timeRange('c', c)}
         <div class="alabel">Tell me before I need to leave</div>
-        <div class="seg wide" role="group" aria-label="Minutes before leaving">${ALERT_MINS.map((n) => `<button data-mins="${n}" class="${n === c.minutes ? 'on' : ''}" aria-pressed="${n === c.minutes}">${n} min</button>`).join('')}</div>
+        ${minsSeg(c.minutes, 'Minutes before leaving')}
         <div class="btnrow"><button class="btn primary" data-save>${icon('bell-ring')} Save commute</button></div>
       </div>`;
     el.querySelector('#cname').oninput = (e) => { c.name = e.target.value; };
-    el.querySelector('#cstart').onchange = (e) => { if (e.target.value) c.startMin = fromHhmm(e.target.value); };
-    el.querySelector('#cend').onchange = (e) => { if (e.target.value) c.endMin = fromHhmm(e.target.value); };
+    bindTimeRange(el, 'c', c);
   };
   draw();
   el.onclick = async (e) => {
@@ -1024,7 +1034,7 @@ function openCommuteSheet() {
     if (!e.target.closest('[data-save]')) return;
     if (!c.days.length) return toast('Pick at least one day');
     if (c.endMin <= c.startMin) return toast('The end time must be after the start');
-    commutes.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), ...c, name: c.name.trim() || `To ${to.name}`, from, to });
+    commutes.push({ id: uid(Date.now()), ...c, name: c.name.trim() || `To ${to.name}`, from, to });
     close();
     if (await saveCommutes(true)) toast(`Alerts on: ${c.minutes} min before you need to leave`);
   };
@@ -1034,19 +1044,18 @@ renderCommutes(); syncCommutes();
 // ---------- ask ----------
 // Chat answered from the app's own data (server: chat.js). The history only lives while the sheet is open. Anything it sets up
 // comes back as an action button, and nothing changes until it is tapped; each action reuses the code its normal button runs.
-const localInput = (t) => new Date(t * 1000 - new Date(t * 1000).getTimezoneOffset() * 60000).toISOString().slice(0, 16); // epoch -> datetime-local value
 const ACTIONS = {
   plan: { label: () => `${icon('navigation')} Show in Plan`, run: (a, close) => {
     place.from = { lat: a.from.lat, lon: a.from.lon }; place.to = { lat: a.to.lat, lon: a.to.lon };
     $('#from').value = a.from.name; $('#to').value = a.to.name;
-    $('#when').value = a.mode === 'now' ? '' : localInput(a.time);
+    if (a.mode === 'now') $('#when').value = ''; else setWhenAt(a.time * 1000);
     close(); setLeave(a.mode); // plans the trip
   } },
   pin_stop: { label: (a) => `${icon('pin')} Pin ${esc(a.stop.name)}`, run: (a) => { if (!isStopPinned(a.stop)) toggleStopPin(a.stop); toast(`Pinned ${a.stop.name}`); } },
   pin_route: { label: (a) => `${icon('pin')} Pin Route ${esc(a.route.short)}`, run: (a) => { addRoutePin(a.route); toast(`Pinned Route ${a.route.short}`); } },
   bus_alert: { label: (a) => `${icon('bell')} Alert for the ${esc(a.watch.route)} at ${esc(a.watch.stopName)}`, run: (a) => !watching.has(watchKey(a.watch.stopId, a.watch.tripId)) && toggleWatch(a.watch) },
   commute: { label: (a) => `${icon('bell-ring')} Save commute: ${esc(a.commute.name)}`, run: async (a) => {
-    commutes.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), ...a.commute });
+    commutes.push({ id: uid(Date.now()), ...a.commute });
     if (await saveCommutes(true)) toast(`Alerts on: ${a.commute.minutes} min before you need to leave`);
   } },
 };
@@ -1054,7 +1063,7 @@ const ACTIONS = {
 const chatText = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').split('\n').map((l) => (/^\s*[-*] /.test(l) ? `<li>${l.replace(/^\s*[-*] /, '')}</li>` : l ? `<p>${l}</p>` : '')).join('').replace(/(<li>.*?<\/li>)+/g, '<ul>$&</ul>');
 function openAskSheet(first) {
   let history = [], busy = false;
-  const { el, close } = sheetShell(`<div class="sheet-bar"><div><b>Ask</b><small>Answers from live Saskatoon Transit data</small></div><button data-close class="done">Done</button></div>
+  const { el, close } = sheetShell(`${sheetBar('Ask', 'Answers from live Saskatoon Transit data')}
     <div class="sheet-list chat" id="chatlog"><div class="msg bot"><p>Ask about buses, trips or timing, like "when should I head home after 5:30?" I can also pin stops or set up alerts.</p></div></div>
     <form class="chatbar" id="chatform"><input type="text" id="chatq" placeholder="Ask a question" autocomplete="off" enterkeyhint="send" aria-label="Question"><button class="send" aria-label="Send">${icon('send')}</button></form>`);
   const log = el.querySelector('#chatlog'), input = el.querySelector('#chatq');
@@ -1092,12 +1101,12 @@ $('#askform').onsubmit = (e) => { e.preventDefault(); const q = $('#ask').value;
 // The header button only appears when the server has a login at all (it doesn't in local dev).
 const daysAgo = (ms) => { const d = Math.floor((Date.now() - ms) / 864e5); return d < 1 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`; };
 async function openDevicesSheet() {
-  const bar = '<div class="sheet-bar"><b>Signed-in devices</b><button data-close class="done">Done</button></div>';
+  const bar = sheetBar('Signed-in devices');
   const { el, close } = sheetShell(bar + emptyMsg('Loading…'));
   let list = [];
   const draw = async () => {
     try { list = (await api('/api/sessions')).sessions; } catch { return void (el.innerHTML = bar + emptyMsg('Could not load devices.', true)); }
-    el.innerHTML = `<div class="sheet-bar"><div><b>Signed-in devices</b><small>Sign one out if you lose it</small></div><button data-close class="done">Done</button></div>
+    el.innerHTML = `${sheetBar('Signed-in devices', 'Sign one out if you lose it')}
       <div class="sheet-list">${list.map((s) => `<div class="sg"><span class="ico">${icon('smartphone')}</span><span class="t"><b>${esc(s.label)}${s.current ? '<span class="chip">This device</span>' : ''}</b><small>Signed in ${new Date(s.created).toLocaleDateString()} · active ${daysAgo(s.lastSeen)}</small></span>
         <button class="cbtn" data-revoke="${esc(s.id)}" aria-label="Sign out ${s.current ? 'this device' : esc(s.label)}">${icon('log-out')}</button></div>`).join('')}</div>`;
   };
@@ -1258,7 +1267,7 @@ function drawDots() {
 
 // Follow my bus: while "I'm on this bus" is on, a button on the map keeps your bus in view. Panning the map yourself stops it.
 let follow = false;
-const ridingTrips = () => new Set(Object.entries(rideEnds).filter(([k, t]) => watching.has(k) && t > Date.now() / 1000 - 300).map(([k]) => k.split('|').slice(2).join('|'))); // ride|stop|trip
+const ridingTrips = () => new Set(activeRides().map((k) => k.split('|').slice(2).join('|'))); // ride|stop|trip
 const syncFollow = (on) => { const b = $('#follow'); b.hidden = !on; if (!on) follow = false; b.classList.toggle('on', follow); b.setAttribute('aria-pressed', follow); };
 async function refreshMap() {
   if (!map) return;
@@ -1307,7 +1316,7 @@ function stopAlertsOn(p, list) {
 const alertChip = (list) => (!list.length ? '' : `<button class="alertchip" data-showalerts="${esc(list.map((x) => x.id).join(','))}">${icon('triangle-alert')}<span>${list.length === 1 ? esc(list[0].header || 'Service alert') : `${list.length} service alerts`}</span>${icon('chevron-right')}</button>`);
 function openAlertsSheet(ids) {
   const list = (alertList || []).filter((x) => ids.includes(x.id));
-  const { el, close } = sheetShell(`<div class="sheet-bar"><b>Service alert${list.length === 1 ? '' : 's'}</b><button data-close class="done">Done</button></div>
+  const { el, close } = sheetShell(`${sheetBar(`Service alert${list.length === 1 ? '' : 's'}`)}
     <div class="sheet-list alertlist">${list.map((x) => alertCard(x, true)).join('') || emptyMsg('This alert has ended.')}</div>`, { mini: true });
   el.onclick = (e) => { if (e.target.closest('[data-close]')) return close(); const c = e.target.closest('.alert'); if (c) c.setAttribute('aria-expanded', c.classList.toggle('open')); };
   list.forEach((x) => seenAlerts.add(alertKey(x))); store.set('seenAlerts', [...seenAlerts]); loadAlerts();
@@ -1338,18 +1347,17 @@ function openQuietSheet() {
   const q = { ...quietHours, days: [...quietHours.days] };
   const { el, close } = sheetShell('', { mini: true });
   const draw = () => {
-    el.innerHTML = `<div class="sheet-bar"><div><b>Quiet hours</b><small>No stop or service alerts during these hours</small></div><button data-close class="done">Cancel</button></div>
+    el.innerHTML = `${sheetBar('Quiet hours', 'No stop or service alerts during these hours', 'Cancel')}
       <div class="sheet-list cform">
         <div class="sg" role="switch" tabindex="0" aria-checked="${q.on}" data-qon><span class="ico">${icon('moon')}</span><span class="t"><b>Quiet hours on</b></span><span class="switch ${q.on ? 'on' : ''}"></span></div>
         <div class="alabel">Days</div>
         ${daySeg(q.days)}
         <div class="alabel">Quiet between</div>
-        <div class="trow"><input id="qstart" type="time" value="${hhmm(q.startMin)}" aria-label="From"><span>and</span><input id="qend" type="time" value="${hhmm(q.endMin)}" aria-label="Until"></div>
+        ${timeRange('q', q)}
         <small class="note">Your bus, rides and commutes still notify you.</small>
         <div class="btnrow"><button class="btn primary" data-save>${icon('moon')} Save</button></div>
       </div>`;
-    el.querySelector('#qstart').onchange = (e) => { if (e.target.value) q.startMin = fromHhmm(e.target.value); };
-    el.querySelector('#qend').onchange = (e) => { if (e.target.value) q.endMin = fromHhmm(e.target.value); };
+    bindTimeRange(el, 'q', q);
   };
   draw();
   el.onclick = (e) => {
@@ -1400,7 +1408,7 @@ async function testPush() {
 // A link for Shortcuts' "Get Contents of URL" (then Speak Text, or a widget). With a login it carries its own key, listed under the
 // header's devices as "Siri & Shortcuts", so it can be signed out there like a lost phone.
 async function shortcutLink() {
-  try { const { url } = await post('/api/shortcut', {}).then((r) => r.json()); await shareLink(url, 'Better Transit for Shortcuts', 'Link copied: paste it into "Get Contents of URL"'); }
+  try { const { url } = await postJson('/api/shortcut', {}); await shareLink(url, 'Better Transit for Shortcuts', 'Link copied: paste it into "Get Contents of URL"'); }
   catch { toast('Could not make a Shortcuts link'); }
 }
 
