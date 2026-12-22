@@ -80,7 +80,10 @@ function tick() {
   u.classList.toggle('stale', offline || s > 60);
   document.body.classList.toggle('stale', stale);
 }
-setInterval(tick, 5000);
+// Timers skip their work while the app is in the background (a Home Screen app keeps running behind other apps); coming back
+// runs them at once (see visibilitychange at the bottom)
+const whileShown = (f) => () => { if (!document.hidden) f(); };
+setInterval(whileShown(tick), 5000);
 const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), ms))]);
 // a fix up to a minute old is fine (this runs every 20s); the long timeout covers someone taking a while to answer the permission prompt
 const here = () => new Promise((ok, no) => navigator.geolocation.getCurrentPosition((p) => ok({ lat: p.coords.latitude, lon: p.coords.longitude }), no, { enableHighAccuracy: true, timeout: 30000, maximumAge: 60000 }));
@@ -1130,6 +1133,8 @@ const busIcon = (b) => L.divIcon({
   className: '', iconSize: [52, 52], iconAnchor: [26, 26],
   html: `<div class="bus${b.artic ? ' artic' : ''}" style="--c:#${esc(b.color || '444')}">${b.bearing == null ? '' : `<div class="arrow" style="transform:rotate(${b.bearing}deg)"></div>`}<div class="dot"><small>${esc(b.label)}</small><b>${esc(b.route || '?')}</b></div></div>`,
 });
+// what the icon shows apart from the arrow's angle: while only that changes, the arrow turns in place (and its CSS transition plays)
+const busKey = (b) => `${b.route}|${b.color}|${b.label}|${b.artic}|${b.bearing == null}`;
 const busPopup = (b) => `<b>Route ${esc(b.route)} ${icon('arrow-right')} ${esc(b.headsign)}</b><br>Bus #${esc(b.label)}${b.artic ? ' · Accordion' : ''}${b.occ == null ? '' : ` · ${OCC[b.occ]}`}${b.next ? `<br>Next: ${esc(b.next.stop)} · ${etaText(b.next.time)}` : ''}${b.age == null ? '' : `<br>Updated ${ageText(b.age)} ago`}`;
 
 function syncSeg() {
@@ -1257,7 +1262,8 @@ function drawDots() {
 }
 
 // Follow my bus: while "I'm on this bus" is on, a button on the map keeps your bus in view. Panning the map yourself stops it.
-let follow = false;
+let follow = false, stopSig = '';
+const noCoords = new Set();
 const ridingTrips = () => new Set(Object.entries(rideEnds).filter(([k, t]) => watching.has(k) && t > Date.now() / 1000 - 300).map(([k]) => k.split('|').slice(2).join('|'))); // ride|stop|trip
 const syncFollow = (on) => { const b = $('#follow'); b.hidden = !on; if (!on) follow = false; b.classList.toggle('on', follow); b.setAttribute('aria-pressed', follow); };
 async function refreshMap() {
@@ -1272,18 +1278,25 @@ async function refreshMap() {
   for (const b of show) {
     seen.add(b.id);
     const m = markers.get(b.id);
-    if (m) { m._route = b.route; m.setLatLng([b.lat, b.lon]); m.setIcon(busIcon(b)); m.getPopup() ? m.setPopupContent(busPopup(b)) : m.bindPopup(busPopup(b)); }
-    else { const mk = L.marker([b.lat, b.lon], { icon: busIcon(b) }).bindPopup(busPopup(b)).addTo(busLayer); mk._route = b.route; markers.set(b.id, mk); }
+    if (m) {
+      m._route = b.route; m.setLatLng([b.lat, b.lon]);
+      const arrow = m._key === busKey(b) && m.getElement()?.querySelector('.arrow');
+      if (arrow) arrow.style.transform = `rotate(${b.bearing}deg)`; else if (m._key !== busKey(b)) { m.setIcon(busIcon(b)); m._key = busKey(b); }
+      m.getPopup() ? m.setPopupContent(busPopup(b)) : m.bindPopup(busPopup(b));
+    } else { const mk = L.marker([b.lat, b.lon], { icon: busIcon(b) }).bindPopup(busPopup(b)).addTo(busLayer); mk._route = b.route; mk._key = busKey(b); markers.set(b.id, mk); }
   }
   for (const [id, m] of markers) if (!seen.has(id)) { busLayer.removeLayer(m); markers.delete(id); }
 
-  stopLayer.clearLayers();
-  for (const p of pins) {
-    if (!p.lat) { // pins saved before coordinates were stored get them filled in once
-      const hit = (await api('/api/suggest?kinds=stop&q=' + encodeURIComponent(p.id)).catch(() => [])).find((x) => x.id === p.id);
-      if (hit) { p.lat = hit.lat; p.lon = hit.lon; store.set('pins', pins); }
-    }
-    if (p.lat) L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: '<div class="stopdot"></div>', iconSize: [14, 14] }) }).bindPopup(esc(stopName(p))).addTo(stopLayer);
+  // pins saved before coordinates were stored get them filled in, all at once (a stop the server doesn't know isn't asked about again)
+  await Promise.all(pins.filter((p) => !p.lat && !noCoords.has(p.id)).map(async (p) => {
+    noCoords.add(p.id);
+    const hit = (await api('/api/suggest?kinds=stop&q=' + encodeURIComponent(p.id)).catch(() => { noCoords.delete(p.id); return []; })).find((x) => x.id === p.id);
+    if (hit) { p.lat = hit.lat; p.lon = hit.lon; store.set('pins', pins); }
+  }));
+  const sig = JSON.stringify(pins.map((p) => [p.lat, p.lon, stopName(p)])); // rebuilt only when they change, so an open stop popup stays open
+  if (sig !== stopSig) {
+    stopSig = sig; stopLayer.clearLayers();
+    for (const p of pins) if (p.lat) L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: '<div class="stopdot"></div>', iconSize: [14, 14] }) }).bindPopup(esc(stopName(p))).addTo(stopLayer);
   }
   if (fitNext && show.length) { map.fitBounds(L.latLngBounds(show.map((b) => [b.lat, b.lon])).pad(0.25), { maxZoom: 15 }); fitNext = false; }
 }
@@ -1310,7 +1323,7 @@ function openAlertsSheet(ids) {
   const { el, close } = sheetShell(`<div class="sheet-bar"><b>Service alert${list.length === 1 ? '' : 's'}</b><button data-close class="done">Done</button></div>
     <div class="sheet-list alertlist">${list.map((x) => alertCard(x, true)).join('') || emptyMsg('This alert has ended.')}</div>`, { mini: true });
   el.onclick = (e) => { if (e.target.closest('[data-close]')) return close(); const c = e.target.closest('.alert'); if (c) c.setAttribute('aria-expanded', c.classList.toggle('open')); };
-  list.forEach((x) => seenAlerts.add(alertKey(x))); store.set('seenAlerts', [...seenAlerts]); loadAlerts();
+  list.forEach((x) => seenAlerts.add(alertKey(x))); store.set('seenAlerts', [...seenAlerts]); alertBadge();
 }
 const filterBar = (extra = '') => `<div class="filterbar">${icon('sliders-horizontal')}<span>${shown ? `${shown.length} route${shown.length === 1 ? '' : 's'} shown${extra}` : 'Showing all routes'}</span><button data-editroutes>${shown ? 'Edit' : 'Customize'}</button></div>`;
 let alertSig = '';
@@ -1318,6 +1331,10 @@ async function loadAlerts() {
   try { alertList = await api('/api/alerts'); } catch {}
   const sig = (alertList || []).map((x) => x.id).join();
   if (sig !== alertSig) { alertSig = sig; if (updatedAt) renderPins(); if (nearbyData) renderNearby(); } // cards show a chip for the alerts on them
+  alertBadge();
+}
+// The tab's count of unseen alerts on your routes, from the list already loaded
+function alertBadge() {
   const n = (alertList || []).filter((x) => yours(x) && x.routes.some(routeOn) && !seenAlerts.has(alertKey(x))).length;
   $('#alert-badge').textContent = n || '';
   setIconBadge(n);
@@ -1374,7 +1391,7 @@ async function refreshAlerts() {
   $('#alerts').innerHTML = ra + filterBar(hidden ? ` · ${hidden} alert${hidden === 1 ? '' : 's'} hidden` : '') + (a.length ? a.map((x) => alertCard(x)).join('') : `<div class="empty">No active alerts${hidden ? ' for your routes' : ''}.</div>`);
   seenAlerts = new Set(alertList.map(alertKey)); // everything listed now counts as seen (and old keys drop off)
   store.set('seenAlerts', [...seenAlerts]);
-  loadAlerts();
+  alertBadge();
 }
 $('#alerts').onclick = (e) => {
   if (e.target.closest('[data-editroutes]')) return openRoutesSheet();
@@ -1461,6 +1478,6 @@ if (pins.length || routePins.length) $('#pins').innerHTML = skeleton(Math.min(4,
 const startTab = location.hash.slice(1);
 if (TABS.includes(startTab) && startTab !== 'pinned') showTab(startTab);
 refreshPins().then(loadAlerts).then(checkLive); refreshNearby(); keepAwake();
-setInterval(refreshAll, 20000);
-syncNow(); setInterval(syncNow, 30000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { syncNow(); refreshAll(); } });
+setInterval(whileShown(refreshAll), 20000);
+syncNow(); setInterval(whileShown(syncNow), 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); syncNow(); refreshAll(); } });
