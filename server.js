@@ -7,6 +7,7 @@ const zlib = require('zlib');
 const AdmZip = require('adm-zip');
 const GtfsRt = require('gtfs-realtime-bindings').transit_realtime;
 const { isArtic } = require('./fleet');
+const { updatesByIndex } = require('./realtime');
 // What past days say about a run before its bus shows up (shares from history.js, learned by runwatch.js):
 const ARTIC_USUALLY = 0.6; // got an articulated bus on 60%+ of days: "Usually accordion"
 const CROWD_USUALLY = 0.6; // standing room or fuller on 60%+ of days: "Usually standing room"
@@ -192,10 +193,7 @@ async function realtimeState() {
     if (!sts) continue; // ad-hoc trips with no route we can name
     const s = { cancelled: tu.trip.scheduleRelationship === 3, at: new Map(), next: null, bus: false };
     if (s.cancelled) runs.cancel(tu.trip.tripId);
-    for (const u of tu.stopTimeUpdate || []) {
-      // match by stop_sequence when given (a loop route visits a stop twice), else by stop id
-      const i = u.stopSequence ? sts.findIndex((x) => x.seq === u.stopSequence) : sts.findIndex((x) => x.stop === u.stopId);
-      if (i < 0) continue;
+    for (const [i, u] of updatesByIndex(sts, tu.stopTimeUpdate)) { // a loop route visits a stop twice: see realtime.js
       const time = Number((u.arrival || u.departure || {}).time || 0);
       s.at.set(i, { time, skipped: u.scheduleRelationship === 1 });
     }
@@ -422,11 +420,11 @@ async function liveTimes() {
     const tu = e.tripUpdate; const sts = tu && tripStops[tu.trip.tripId];
     if (!sts) continue;
     if (tu.trip.scheduleRelationship === 3) { out.set(tu.trip.tripId, null); continue; } // CANCELED
-    const byStop = new Map((tu.stopTimeUpdate || []).map((u) => [u.stopId, u]));
-    if (!byStop.size) continue;
+    const byIdx = updatesByIndex(sts, tu.stopTimeUpdate);
+    if (!byIdx.size) continue;
     let delay = 0, seen = false;
-    out.set(tu.trip.tripId, sts.map((st) => {
-      const u = byStop.get(st.stop), ev = u && (u.arrival || u.departure);
+    out.set(tu.trip.tripId, sts.map((st, i) => {
+      const u = byIdx.get(i), ev = u && (u.arrival || u.departure);
       const abs = ev && Number(ev.time);
       if (abs) { delay = abs - realTime(st.t, abs); seen = true; } // absolute prediction beats the delay field
       else if (ev && ev.delay) { delay = Number(ev.delay); seen = true; }

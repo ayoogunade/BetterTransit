@@ -36,6 +36,7 @@ const api = (p) => fetch(p).then(signedOut).then((r) => {
   return r.json();
 });
 const post = (p, body) => fetch(p, { method: 'POST', body: JSON.stringify(body) }).then(signedOut);
+const postOk = (p, body) => post(p, body).then((r) => { if (!r.ok) throw new Error(r.status); return r; }); // a 400 is a failure too
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (s) => parseInt(s, 10);
 // Lucide icons as inline SVG (paths generated into icons-data.js by `npm run icons`). They follow the text colour and size (1em).
@@ -115,6 +116,7 @@ const subOf = (it) => (it.kind === 'route' ? it.long : it.sub);
 function searchBox({ input, box, kinds, empty, onPick }) {
   let items = [], seq = 0, timer;
   let session = crypto.randomUUID ? crypto.randomUUID() : String(Math.random()); // groups keystrokes for Google billing
+  const show = (html) => { items = []; box.innerHTML = html; }; // a message, not results: Enter / taps must not pick the old ones
   const render = (list) => {
     items = list;
     box.innerHTML = list.map((it, i) => `<div class="sg" role="button" tabindex="0" data-i="${i}"><span class="ico">${KIND_ICON[it.kind]()}</span><span class="t"><b>${esc(titleOf(it))}</b><small>${esc(subOf(it))}</small></span>${onPick.pinsOnly ? `<span class="add">${icon('plus')}</span>` : ''}</div>`).join('');
@@ -136,17 +138,17 @@ function searchBox({ input, box, kinds, empty, onPick }) {
       if (localKinds) local = await get(localKinds, q);
       if (id !== seq) return; // a newer keystroke superseded this one
       if (local.length) render(rank(local, q));
-      else if (wantPlaces && q.length >= 3) box.innerHTML = emptyMsg('Searching…');
+      else if (wantPlaces && q.length >= 3) show(emptyMsg('Searching…'));
       if (wantPlaces && q.length >= 3) {
         const places = await get('place', q).catch(() => []);
         if (id !== seq) return;
         local = [...local, ...places];
       }
-    } catch { if (id === seq) box.innerHTML = emptyMsg('Search needs a connection', true); return; }
+    } catch { if (id === seq) show(emptyMsg('Search needs a connection', true)); return; }
     if (id !== seq) return;
-    local.length ? render(rank(local, q)) : (box.innerHTML = emptyMsg('No matches'));
+    local.length ? render(rank(local, q)) : show(emptyMsg('No matches'));
   };
-  const close = () => { seq++; box.innerHTML = ''; };
+  const close = () => { seq++; show(''); };
   const ctx = {
     close,
     coords: async (it) => (it.lat != null || !it.placeId ? it : { ...it, ...(await api(`/api/place?id=${encodeURIComponent(it.placeId)}&session=${session}`)) }),
@@ -156,13 +158,18 @@ function searchBox({ input, box, kinds, empty, onPick }) {
     await onPick(it, ctx);
     if (it.kind === 'place') session = crypto.randomUUID ? crypto.randomUUID() : String(Math.random()); // session ends once a place is chosen
   };
-  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 180); });
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { timer = null; run(); }, 180); });
   input.addEventListener('focus', () => { document.body.classList.add('typing'); setTimeout(() => input.scrollIntoView({ block: 'start', behavior: 'smooth' }), 250); run(); });
   input.addEventListener('blur', () => setTimeout(() => document.body.classList.remove('typing'), 400));
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && items[0]) { e.preventDefault(); pick(items[0]); } });
+  input.addEventListener('keydown', async (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    if (timer) { clearTimeout(timer); timer = null; await run(); } // Enter right after typing: search what was typed, not the last results
+    if (items[0]) pick(items[0]);
+  });
   box.addEventListener('click', (e) => {
     if (e.target.closest('[data-retry]')) return void run();
-    const el = e.target.closest('[data-i]'); if (el) pick(items[+el.dataset.i]);
+    const el = e.target.closest('[data-i]'); if (el && items[+el.dataset.i]) pick(items[+el.dataset.i]);
   });
   document.addEventListener('click', (e) => { if (!input.parentElement.contains(e.target)) close(); });
   return ctx;
@@ -541,7 +548,7 @@ async function toggleWatch(w) {
     const sub = await getSub(!on);
     if (!sub) return;
     if (on) { await post('/api/push/unwatch', { sub, stopId: w.stopId, alightStopId: w.alightStopId, ride: w.ride, tripId: w.tripId }); watching.delete(k); }
-    else { await post('/api/push/watch', { ...w, minutes, sub }); watching.add(k); toast(w.ride ? `Will tell you when ${w.stopName} is next` : `Will notify ${minutes} min before`); }
+    else { await postOk('/api/push/watch', { ...w, minutes, sub }); watching.add(k); toast(w.ride ? `Will tell you when ${w.stopName} is next` : `Will notify ${minutes} min before`); }
     store.set('watching', [...watching]);
   } catch (err) { pushFail(err); }
 }
@@ -555,7 +562,7 @@ async function setStopAlert(id, mins) {
     const sub = await getSub(!!mins);
     if (!sub && mins) return;
     if (!mins) { if (sub) await post('/api/push/unwatch', { sub, stopId: id }); delete stopAlerts[id]; } // no sub here: the alert came from another device, just drop it
-    else { const was = stopAlerts[id]; await post('/api/push/watch', { ...stopWatch(id), minutes: mins, sub }); stopAlerts[id] = mins; if (!was) toast(`Alerts on: ${mins} min before every bus`); }
+    else { const was = stopAlerts[id]; await postOk('/api/push/watch', { ...stopWatch(id), minutes: mins, sub }); stopAlerts[id] = mins; if (!was) toast(`Alerts on: ${mins} min before every bus`); }
     store.set('stopAlerts', stopAlerts); store.set('alertsHere', Object.keys(stopAlerts));
   } catch (err) { pushFail(err); }
 }
@@ -772,7 +779,7 @@ const remember = (p) => store.set('recents', [p, ...recents().filter((r) => !(r.
 const recentTrips = () => store.get('recentTrips', []);
 const tripName = (t) => `${t.from.name} → ${t.to.name}`;
 function rememberTrip() {
-  const end = (k) => { const name = $('#' + k).value; return name === 'My location' ? { name, here: true } : { name, lat: place[k].lat, lon: place[k].lon }; };
+  const end = (k) => { const { name, lat, lon } = planEnds[k]; return name === 'My location' ? { name, here: true } : { name, lat, lon }; };
   const t = { from: end('from'), to: end('to') };
   if (t.from.name === t.to.name) return;
   store.set('recentTrips', [t, ...recentTrips().filter((x) => tripName(x) !== tripName(t))].slice(0, 4));
@@ -783,9 +790,9 @@ function planBox(key) {
   async function choose(it, ctx) {
     try {
       if (it.kind === 'trip') { // a recent trip: fill both ends
-        const from = it.from.here ? { ...(await here()), name: 'My location' } : it.from;
-        place.from = { lat: from.lat, lon: from.lon }; place.to = { lat: it.to.lat, lon: it.to.lon };
-        $('#from').value = from.name; $('#to').value = it.to.name;
+        const at = (e) => (e.here ? here().then((p) => ({ ...p, name: 'My location' })) : e), from = await at(it.from), to = await at(it.to);
+        place.from = { lat: from.lat, lon: from.lon }; place.to = { lat: to.lat, lon: to.lon };
+        $('#from').value = from.name; $('#to').value = to.name;
         ctx.close(); return planTrip();
       }
       const p = it.kind === 'here' ? { ...(await here()), name: 'My location' } : await ctx.coords(it);
@@ -853,7 +860,7 @@ async function planTrip() {
   try { [r, wx] = await Promise.all([api(`/api/plan?from=${place.from.lat},${place.from.lon}&to=${place.to.lat},${place.to.lon}&${leaveMode === 'arrive' ? 'arrive' : 'depart'}=${t}${accessible ? '&accessible=1' : ''}`), api('/api/weather').catch(() => null)]); }
   catch { return ($('#trip').innerHTML = emptyMsg('Planning needs a connection.', true)); }
   if (!r || !r.length) return ($('#trip').innerHTML = leaveMode === 'arrive' && t ? emptyMsg(`Nothing gets there by ${clock(t)}.`) + `<div class="btnrow"><button class="btn" data-later>${icon('clock-plus')} Arrive 30 min later</button></div>` : emptyMsg('No route found. Try a different time or place.'));
-  trips = r; planEnds = { from: place.from, to: place.to }; rememberTrip(); // what "Show on map" draws walks to (place can change before the next plan)
+  trips = r; planEnds = { from: { ...place.from, name: $('#from').value }, to: { ...place.to, name: $('#to').value } }; rememberTrip(); // the trip on screen: "Show on map", ride and commute alerts use it (the boxes can change before the next plan)
   $('#trip').innerHTML = (wx && wx.cold ? `<div class="wx">${icon('snowflake')} ${wx.temp}°F feels like ${wx.feels}°F · fewer walks, less waiting outside</div>` : '') + r.map((o, i) => tripCard(o, i)).join('')
     + `<div class="btnrow">${canEarlier() ? `<button class="btn" data-shift="-1">${icon('chevron-left')} Earlier</button>` : ''}<button class="btn" data-shift="1">Later ${icon('chevron-right')}</button></div>`
     + `<div class="btnrow"><button class="btn" data-savecommute>${icon('route')} Alert me when to leave for this trip</button></div>`;
@@ -863,7 +870,7 @@ let trips = [], planEnds = null;
 const firstRide = (i) => trips[i].legs.find((l) => l.type === 'ride');
 // l: a ride leg, nl: the ride leg after it (if any) and the walk between them, so a missed connection can be rescued
 const rideWatch = (l, nl, walkMins) => ({ ride: true, tripId: l.trip, alightStopId: l.alight.id, alightIdx: l.alight.idx, stopName: l.alight.name, route: l.route, headsign: l.headsign, minutes: 1,
-  ...(nl && { next: { tripId: nl.trip, boardStopId: nl.board.id, boardIdx: nl.boardIdx, walkSecs: walkMins * 60, route: nl.route, stopName: nl.board.name }, to: { lat: place.to.lat, lon: place.to.lon }, alightAt: { lat: l.alight.lat, lon: l.alight.lon } }) });
+  ...(nl && { next: { tripId: nl.trip, boardStopId: nl.board.id, boardIdx: nl.boardIdx, walkSecs: walkMins * 60, route: nl.route, stopName: nl.board.name }, to: { lat: planEnds.to.lat, lon: planEnds.to.lon }, alightAt: { lat: l.alight.lat, lon: l.alight.lon } }) });
 const rideLabel = (l) => (watching.has(rideKey({ ride: true, alightStopId: l.alight.id, tripId: l.trip })) ? `${icon('bell-ring')} Stop alert on` : `${icon('bus')} I'm on this bus`);
 // the native share sheet when there is one, else copy the link
 async function shareLink(url, title = 'My arrival', copied = 'Link copied') {
@@ -891,7 +898,7 @@ $('#trip').onclick = async (e) => {
   }
   if (b?.dataset.share) {
     const [o, j] = b.dataset.share.split(':').map(Number), l = trips[o].legs[j];
-    try { const { url } = await post('/api/share', { tripId: l.trip, alightIdx: l.alight.idx, toName: l.alight.name }).then((r) => r.json()); await shareLink(url); }
+    try { const { url } = await postOk('/api/share', { tripId: l.trip, alightIdx: l.alight.idx, toName: l.alight.name }).then((r) => r.json()); await shareLink(url); }
     catch { toast('Could not share'); }
     return;
   }
@@ -996,7 +1003,7 @@ $('#commutes').onclick = (e) => {
 };
 // Save the trip on screen as a commute: which days and hours to watch, and how long before you need to leave to be told
 function openCommuteSheet() {
-  const from = { ...place.from, name: $('#from').value }, to = { ...place.to, name: $('#to').value };
+  const from = { ...planEnds.from }, to = { ...planEnds.to };
   const c = { name: `To ${to.name}`, days: [1, 2, 3, 4, 5], startMin: 420, endMin: 540, minutes: 5 };
   const { el, close } = sheetShell('', { mini: true });
   const draw = () => {
