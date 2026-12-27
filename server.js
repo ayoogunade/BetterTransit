@@ -7,6 +7,7 @@ const zlib = require('zlib');
 const AdmZip = require('adm-zip');
 const GtfsRt = require('gtfs-realtime-bindings').transit_realtime;
 const { isArtic } = require('./fleet');
+const { TZ_OFFSET_SEC, toSecs, dayOf, serviceDay, realTime, clockAt, atLocal, ...clock } = require('./clock');
 // What past days say about a run before its bus shows up (shares from history.js, learned by runwatch.js):
 const ARTIC_USUALLY = 0.6; // got an articulated bus on 60%+ of days: "Usually accordion"
 const CROWD_USUALLY = 0.6; // standing room or fuller on 60%+ of days: "Usually standing room"
@@ -16,14 +17,12 @@ const PORT = process.env.PORT || 3000;
 const RT = 'https://saskprdtmgtfs.sasktrpcloud.com/TMGTFSRealTimeWebService';
 const GTFS_DIR = path.join(__dirname, 'data', 'gtfs');
 const TTL_MS = 15000; // feeds refresh every 20-30s; don't hammer the city
-const TZ_OFFSET_SEC = -6 * 3600; // Saskatchewan: CST year-round, no DST
 
 // ---------- static GTFS (auto-refreshed) ----------
 const GTFS_URL = 'https://apps5.saskatoon.ca/data/gtfs/google_transit.zip';
 const REFRESH_MS = 24 * 3600 * 1000;
 const read = (f) =>
   parse(fs.readFileSync(path.join(GTFS_DIR, f)), { columns: true, skip_empty_lines: true, trim: true });
-const toSecs = (t) => { const [h, m, s] = t.split(':').map(Number); return h * 3600 + m * 60 + s; };
 
 const lastCache = new Map(); // service day|stop -> Map(route|headsign -> its last trip), see lastTrips
 let stops, childrenOf, routes, trips, calendar, calDates, stopTimesByStop, tripStops, plan, shapes, routeMapCache;
@@ -73,18 +72,11 @@ async function refreshStatic() {
   }
 }
 
-function activeServices(date) {
-  const ymd = Number(date.toISOString().slice(0, 10).replace(/-/g, ''));
-  const dow = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'][date.getUTCDay()];
-  const on = new Set(calendar.filter((c) => c[dow] === '1' && +c.start_date <= ymd && ymd <= +c.end_date).map((c) => c.service_id));
-  for (const d of calDates) if (+d.date === ymd) d.exception_type === '1' ? on.add(d.service_id) : on.delete(d.service_id);
-  return on;
-}
+const activeServices = (date) => clock.activeServices(calendar, calDates, date);
 
 // The last scheduled trip of each route+headsign that leaves this stop on a service day (a trip ending here doesn't count: nobody boards it).
 // Cached per stop and day, so one pass over the stop's times serves every request that day.
 const tripKey = (t) => `${t.route_id}|${t.trip_headsign}`;
-const dayOf = (t) => new Date((t + TZ_OFFSET_SEC) * 1000).toISOString().slice(0, 10);
 // The same scheduled run from one day to the next (trip ids change with each new schedule): route, headsign, start time, and
 // weekday / Saturday / Sunday. Used to learn what kind of bus a run gets, how full it is and whether it shows up (runwatch.js).
 const runKey = (tripId, day) => {
@@ -215,12 +207,6 @@ async function realtimeState() {
   return out;
 }
 
-// The service day a moment belongs to: buses running after midnight still belong to the day before, so it turns over at 3 AM.
-// date: that day as a UTC-midnight Date (what activeServices takes), mid: its local midnight (epoch), dow: 0 = Sunday.
-function serviceDay(now) {
-  const key = dayOf(now - 3 * 3600), date = new Date(key + 'T00:00:00Z');
-  return { key, date, mid: date.getTime() / 1000 - TZ_OFFSET_SEC, dow: date.getUTCDay() };
-}
 // Every scheduled run of a service day, for runwatch.js
 function runsOf(sd) {
   const services = activeServices(sd.date), out = [];
@@ -436,11 +422,6 @@ async function liveTimes() {
   }
   return out;
 }
-// scheduled time-of-day -> absolute epoch on the same service day as `near`
-const realTime = (t, near) => {
-  const mid = Math.floor((near + TZ_OFFSET_SEC) / 86400) * 86400 - TZ_OFFSET_SEC;
-  return [mid + t, mid + t - 86400, mid + t + 86400].sort((a, b) => Math.abs(a - near) - Math.abs(b - near))[0];
-};
 
 async function planTrip(from, to, departAt, arriveBy = 0, accessible = false) {
   const now = Math.floor(Date.now() / 1000);
@@ -510,12 +491,6 @@ async function sayText(stopId) {
 
 // ---------- chat tools ----------
 // What the "Ask" chat (chat.js) may read and offer. Everything goes out in Saskatoon clock time so the model never does time zone math.
-const clockAt = (t) => { const d = new Date((t + TZ_OFFSET_SEC) * 1000), h = d.getUTCHours(); return `${h % 12 || 12}:${String(d.getUTCMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
-const atLocal = (hhmm, date) => { // "17:30" (+ "2026-10-22", default today) -> epoch
-  const m = /^(\d{1,2}):(\d\d)$/.exec(hhmm || ''); if (!m) throw new Error('times must be HH:MM');
-  const day = date ? timetable.parseDate(date) : new Date(dayOf(Date.now() / 1000) + 'T00:00:00Z'); if (!day) throw new Error('dates must be YYYY-MM-DD');
-  return day.getTime() / 1000 - TZ_OFFSET_SEC + +m[1] * 3600 + +m[2] * 60;
-};
 const ptOf = (p) => { if (!p || !Number.isFinite(+p.lat) || !Number.isFinite(+p.lon)) throw new Error('places need lat and lon (use find_place)'); return { lat: +p.lat, lon: +p.lon, name: String(p.name || 'Dropped pin') }; };
 const optionText = (r) => {
   const rides = r.legs.filter((l) => l.type === 'ride');

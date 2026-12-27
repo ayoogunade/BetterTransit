@@ -1,9 +1,5 @@
 // A stop's full timetable for one service day: every departure grouped by route + headsign.
-const parseDate = (s) => {
-  if (!/^\d{4}-\d\d-\d\d$/.test(s || '')) return null;
-  const d = new Date(s + 'T00:00:00Z');
-  return isNaN(d) || d.toISOString().slice(0, 10) !== s ? null : d; // rejects 2026-02-30
-};
+const { parseDate } = require('./clock');
 
 module.exports = ({ routes, trips, tripStops, stopTimesByStop, childrenOf }) => ({
   parseDate,
