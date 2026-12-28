@@ -1,7 +1,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { parse } = require('csv-parse/sync');
+const parseCsv = require('./csv');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const AdmZip = require('adm-zip');
@@ -21,9 +21,9 @@ const TZ_OFFSET_SEC = -6 * 3600; // Saskatchewan: CST year-round, no DST
 // ---------- static GTFS (auto-refreshed) ----------
 const GTFS_URL = 'https://apps5.saskatoon.ca/data/gtfs/google_transit.zip';
 const REFRESH_MS = 24 * 3600 * 1000;
-const read = (f) =>
-  parse(fs.readFileSync(path.join(GTFS_DIR, f)), { columns: true, skip_empty_lines: true, trim: true });
-const toSecs = (t) => { const [h, m, s] = t.split(':').map(Number); return h * 3600 + m * 60 + s; };
+const read = (f) => parseCsv(fs.readFileSync(path.join(GTFS_DIR, f)));
+// "25:10:00" -> seconds after service-day midnight (NaN if it isn't H:M:S). Runs once per stop time, so no split/map arrays.
+const toSecs = (t) => { const a = t.indexOf(':'), b = t.indexOf(':', a + 1); return b < 0 ? NaN : +t.slice(0, a) * 3600 + +t.slice(a + 1, b) * 60 + +t.slice(b + 1); };
 
 const lastCache = new Map(); // service day|stop -> Map(route|headsign -> its last trip), see lastTrips
 let stops, childrenOf, routes, trips, calendar, calDates, stopTimesByStop, tripStops, plan, shapes, routeMapCache;
@@ -415,10 +415,14 @@ function routeMap(short) {
 // ---------- trip planner / geocoding ----------
 const stopOf = (id) => stops.find((s) => s.stop_id === id) || { stop_id: id, stop_name: id };
 const nameOf = (id) => stopOf(id).stop_name;
-// tripId -> adjusted stop times (seconds since service-day midnight) from the realtime feed; null = cancelled
+// tripId -> adjusted stop times (seconds since service-day midnight) from the realtime feed; null = cancelled.
+// Built once per feed message (it walks every trip's stops), then shared read-only by every plan and trip request until the next download.
+const liveTimesCache = new WeakMap();
 async function liveTimes() {
+  const msg = await feed('TripUpdate/TripUpdates.pb');
+  if (liveTimesCache.has(msg)) return liveTimesCache.get(msg);
   const out = new Map();
-  for (const e of (await feed('TripUpdate/TripUpdates.pb')).entity) {
+  for (const e of msg.entity) {
     const tu = e.tripUpdate; const sts = tu && tripStops[tu.trip.tripId];
     if (!sts) continue;
     if (tu.trip.scheduleRelationship === 3) { out.set(tu.trip.tripId, null); continue; } // CANCELED
@@ -434,6 +438,7 @@ async function liveTimes() {
     }));
     if (!seen) out.delete(tu.trip.tripId);
   }
+  liveTimesCache.set(msg, out);
   return out;
 }
 // scheduled time-of-day -> absolute epoch on the same service day as `near`

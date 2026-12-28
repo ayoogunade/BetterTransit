@@ -3,6 +3,7 @@ const WALK_MPS = 1.2;
 const MAX_ROUNDS = 4; // up to 3 transfers
 const TRANSFER_M = 250;
 const ACCESS_M = 800; // how far to walk to/from the first/last stop
+const MAX_LATE = 3600; // delays rarely exceed an hour
 
 const metres = (a, b) => {
   const dx = (a.lon - b.lon) * Math.cos((a.lat * Math.PI) / 180) * 111320;
@@ -30,8 +31,18 @@ module.exports = function createPlanner({ stops, tripStops, trips }) {
   const stopPatterns = {};
   for (const pat of patterns.values()) {
     pat.trips.sort((a, b) => a.times[0] - b.times[0]);
+    // span[i]: the longest any of its trips takes from the first stop to stop i (see firstTrip)
+    pat.span = pat.stops.map((_, i) => pat.trips.reduce((m, tr) => Math.max(m, tr.times[i] - tr.times[0]), 0));
     pat.stops.forEach((s, i) => (stopPatterns[s] ||= []).push([pat, i]));
   }
+  // Index of the first trip that could still be at stop i at time t, even running an hour late. Trips are sorted by start, so a binary
+  // search skips the day's earlier runs (and the other service days' ones) instead of scanning them at every stop of every round.
+  const firstTrip = (pat, i, t) => {
+    const from = t - MAX_LATE - pat.span[i];
+    let lo = 0, hi = pat.trips.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (pat.trips[mid].times[0] < from) lo = mid + 1; else hi = mid; }
+    return lo;
+  };
 
   // Block successors: the trip the same bus runs next (same block and service, first one starting at or after this one ends)
   const successor = {}, blocks = {};
@@ -43,6 +54,14 @@ module.exports = function createPlanner({ stops, tripStops, trips }) {
 
   const near = (p, maxM) => pts.map((s) => ({ stop: s.id, m: metres(p, s) })).filter((x) => x.m <= maxM);
   const footCache = {};
+  // Stops within walking distance of a from/to point. plan.options and arriveBy plan the same two points up to 12 times, and commute
+  // alerts re-plan them every minute, so recent points are remembered (the list is only read, never changed).
+  const accessCache = new Map();
+  const access = (p) => {
+    const k = `${p.lat},${p.lon}`;
+    if (!accessCache.has(k)) { if (accessCache.size >= 100) accessCache.clear(); accessCache.set(k, near(p, ACCESS_M)); }
+    return accessCache.get(k);
+  };
   const footpaths = (id) => (footCache[id] ||= near(byId[id], TRANSFER_M).filter((x) => x.stop !== id).map((x) => ({ stop: x.stop, w: x.m / WALK_MPS })));
 
   // from/to are {lat, lon}; dep is seconds since local midnight; services is the active service-id Set
@@ -55,8 +74,8 @@ module.exports = function createPlanner({ stops, tripStops, trips }) {
       return effCache.get(tr.id);
     };
     const usable = (x) => !accessible || wheelchairOk.has(x.stop);
-    const origins = near(from, ACCESS_M).filter(usable).map((x) => ({ stop: x.stop, w: x.m / WALK_MPS }));
-    const dests = near(to, ACCESS_M).filter(usable).map((x) => ({ stop: x.stop, w: x.m / WALK_MPS }));
+    const origins = access(from).filter(usable).map((x) => ({ stop: x.stop, w: x.m / WALK_MPS }));
+    const dests = access(to).filter(usable).map((x) => ({ stop: x.stop, w: x.m / WALK_MPS }));
     if (!origins.length || !dests.length) return null;
 
     const best = {}, bestLabel = {};
@@ -83,8 +102,9 @@ module.exports = function createPlanner({ stops, tripStops, trips }) {
           const prev = prevRound[s];
           if (prev && (!trip || prev.t <= trip.times[j]) && usable({ stop: s })) {
             let cand = null;
-            for (const tr of pat.trips) {
-              if (cand && tr.times[j] > cand.times[j] + 3600) break; // trips are sorted; delays rarely exceed an hour
+            for (let x = firstTrip(pat, j, prev.t); x < pat.trips.length; x++) {
+              const tr = pat.trips[x];
+              if (cand && tr.times[j] > cand.times[j] + MAX_LATE) break; // trips are sorted; delays rarely exceed an hour
               const e = services.has(tr.service) && (!accessible || tr.ok) && eff(tr);
               if (e && e.times[j] >= prev.t && (!cand || e.times[j] < cand.times[j])) cand = e;
             }
@@ -102,7 +122,7 @@ module.exports = function createPlanner({ stops, tripStops, trips }) {
       }
       if (!improved.size) break;
       marked = improved;
-      prevRound = { ...prevRound, ...round };
+      Object.assign(prevRound, round); // in place: copying every label each round was a large share of planning time
     }
 
     let end = null;

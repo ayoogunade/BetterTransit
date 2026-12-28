@@ -168,3 +168,21 @@ test('preferSafe also moves a ride that often never shows up behind a close alte
   const ghost = { arrive: 1000, legs: [{ type: 'ride', ghost: 40 }] }, ok = { arrive: 1180, legs: [{ type: 'ride' }] };
   assert.deepStrictEqual(plan.preferSafe([ghost, ok]), [ok, ghost]);
 });
+
+test('a busy line still finds the right bus: the first one at or after you, or an earlier one running late', () => {
+  // A -> B every 10 minutes all day on weekdays, plus a weekend copy of every trip (same pattern, other service)
+  const t = {}, ts = {};
+  for (let i = 0; i < 120; i++) for (const svc of ['wk', 'we']) {
+    const id = `${svc}${i}`, dep = 5 * 3600 + i * 600;
+    t[id] = { service_id: svc }; ts[id] = seq(['A', 'B'], [dep, dep + 600]);
+  }
+  const p = createPlanner({ stops, tripStops: ts, trips: t }), wk = new Set(['wk']);
+  const ride = (r) => r.legs.find((l) => l.type === 'ride').trip;
+  assert.strictEqual(ride(p(at(52.0), at(52.01), 12 * 3600, wk)), 'wk42'); // 12:00 sharp
+  assert.strictEqual(ride(p(at(52.0), at(52.01), 12 * 3600 + 1, wk)), 'wk43');
+  // the 11:50 bus is 15 min late and the 12:00 is cancelled: board the late one at 12:05
+  const live = new Map([['wk41', [11 * 3600 + 65 * 60, 12 * 3600 + 15 * 60]], ['wk42', null]]);
+  const r = p(at(52.0), at(52.01), 12 * 3600, wk, live);
+  assert.strictEqual(ride(r), 'wk41');
+  assert.ok(r.legs.find((l) => l.type === 'ride').live);
+});
