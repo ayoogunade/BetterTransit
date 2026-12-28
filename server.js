@@ -57,7 +57,7 @@ async function refreshStatic() {
   const marker = path.join(GTFS_DIR, '.fetched');
   const have = fs.existsSync(marker) && fs.existsSync(path.join(GTFS_DIR, 'stop_times.txt'));
   const old = have ? JSON.parse(fs.readFileSync(marker, 'utf8')) : null;
-  if (have && Date.now() - old.at < REFRESH_MS) return !stops && (loadStatic(), true);
+  if (have && Date.now() - old.at < REFRESH_MS) { if (!stops) loadStatic(); return; }
   try {
     const res = await fetch(GTFS_URL);
     if (!res.ok) throw new Error(res.status);
@@ -183,7 +183,7 @@ const stateCache = new WeakMap();
 // GTFS-rt occupancy: 0 empty ... 6 not accepting passengers. 7 (no data) and 8 (not boardable) say nothing about room, so they're dropped.
 const occOf = (v) => (Object.hasOwn(v, 'occupancyStatus') && v.occupancyStatus <= 6 ? v.occupancyStatus : null);
 async function realtimeState() {
-  const msg = await feed('TripUpdate/TripUpdates.pb'), vmsg = await feed('Vehicle/VehiclePositions.pb');
+  const msg = await feed(FEEDS.tripUpdates), vmsg = await feed(FEEDS.vehicles);
   const hit = stateCache.get(msg);
   if (hit && hit.vmsg === vmsg) return hit;
   const now = Date.now() / 1000, byTrip = new Map(), blocks = new Map(), blockBus = new Map();
@@ -205,10 +205,10 @@ async function realtimeState() {
   for (const e of vmsg.entity) {
     const id = e.vehicle && e.vehicle.trip && e.vehicle.trip.tripId, t = trips[id];
     if (!t) continue;
-    if (byTrip.has(id)) Object.assign(byTrip.get(id), { bus: true, label: (e.vehicle.vehicle && e.vehicle.vehicle.label) || null, occ: occOf(e.vehicle) });
-    const start = tripStops[id][0].t, label = e.vehicle.vehicle && e.vehicle.vehicle.label;
+    const start = tripStops[id][0].t, label = e.vehicle.vehicle && e.vehicle.vehicle.label, occ = occOf(e.vehicle);
+    if (byTrip.has(id)) Object.assign(byTrip.get(id), { bus: true, label: label || null, occ });
     if (t.block_id && !(blocks.get(t.block_id) <= start)) { blocks.set(t.block_id, start); if (label) blockBus.set(t.block_id, label); else blockBus.delete(t.block_id); }
-    runs.saw(id, label, occOf(e.vehicle));
+    runs.saw(id, label, occ);
   }
   const out = { vmsg, byTrip, blocks, blockBus };
   stateCache.set(msg, out);
@@ -320,7 +320,7 @@ async function arrivalsAt(stopId) {
 const lastBearing = new Map(); // vehicle id -> last known heading, for buses that report 0 while stopped
 const nextStopCache = new WeakMap();
 async function nextStops() { // tripId -> {stop, time} of the first upcoming stop prediction
-  const msg = await feed('TripUpdate/TripUpdates.pb');
+  const msg = await feed(FEEDS.tripUpdates);
   if (nextStopCache.has(msg)) return nextStopCache.get(msg);
   const now = Date.now() / 1000, out = new Map();
   for (const e of msg.entity) {
@@ -336,7 +336,7 @@ async function vehicles(routeFilter) {
   const next = await nextStops();
   const stopName = (id) => (stops.find((x) => x.stop_id === id) || {}).stop_name;
   const out = [];
-  for (const e of (await feed('Vehicle/VehiclePositions.pb')).entity) {
+  for (const e of (await feed(FEEDS.vehicles)).entity) {
     const v = e.vehicle; if (!v || !v.position) continue;
     const t = trips[v.trip && v.trip.tripId] || {};
     const r = routes[t.route_id] || routes[v.trip && v.trip.routeId] || {};
@@ -359,7 +359,7 @@ async function vehicles(routeFilter) {
 async function alerts() {
   const text = (ts) => ts && ts.translation && ts.translation[0] && ts.translation[0].text;
   const now = Date.now() / 1000;
-  const list = (await feed('Alert/Alerts.pb')).entity.filter((e) => e.alert).map((e) => ({
+  const list = (await feed(FEEDS.alerts)).entity.filter((e) => e.alert).map((e) => ({
     id: e.id,
     stops: [...new Set((e.alert.informedEntity || []).map((i) => i.stopId).filter(Boolean))],
     start: Number(((e.alert.activePeriod || [])[0] || {}).start || 0),
@@ -418,7 +418,7 @@ const nameOf = (id) => stopOf(id).stop_name;
 // tripId -> adjusted stop times (seconds since service-day midnight) from the realtime feed; null = cancelled
 async function liveTimes() {
   const out = new Map();
-  for (const e of (await feed('TripUpdate/TripUpdates.pb')).entity) {
+  for (const e of (await feed(FEEDS.tripUpdates)).entity) {
     const tu = e.tripUpdate; const sts = tu && tripStops[tu.trip.tripId];
     if (!sts) continue;
     if (tu.trip.scheduleRelationship === 3) { out.set(tu.trip.tripId, null); continue; } // CANCELED
@@ -511,10 +511,11 @@ async function sayText(stopId) {
 // ---------- chat tools ----------
 // What the "Ask" chat (chat.js) may read and offer. Everything goes out in Saskatoon clock time so the model never does time zone math.
 const clockAt = (t) => { const d = new Date((t + TZ_OFFSET_SEC) * 1000), h = d.getUTCHours(); return `${h % 12 || 12}:${String(d.getUTCMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
+const minsOf = (hhmm) => { const m = /^(\d{1,2}):(\d\d)$/.exec(hhmm || ''); if (!m) throw new Error('times must be HH:MM'); return +m[1] * 60 + +m[2]; }; // "17:30" -> 1050
 const atLocal = (hhmm, date) => { // "17:30" (+ "2026-10-22", default today) -> epoch
-  const m = /^(\d{1,2}):(\d\d)$/.exec(hhmm || ''); if (!m) throw new Error('times must be HH:MM');
+  const mins = minsOf(hhmm);
   const day = date ? timetable.parseDate(date) : new Date(dayOf(Date.now() / 1000) + 'T00:00:00Z'); if (!day) throw new Error('dates must be YYYY-MM-DD');
-  return day.getTime() / 1000 - TZ_OFFSET_SEC + +m[1] * 3600 + +m[2] * 60;
+  return day.getTime() / 1000 - TZ_OFFSET_SEC + mins * 60;
 };
 const ptOf = (p) => { if (!p || !Number.isFinite(+p.lat) || !Number.isFinite(+p.lon)) throw new Error('places need lat and lon (use find_place)'); return { lat: +p.lat, lon: +p.lon, name: String(p.name || 'Dropped pin') }; };
 const optionText = (r) => {
@@ -599,9 +600,8 @@ const chatTools = {
     return { result: 'Button shown; the user taps it to turn the alert on', action: { type: 'bus_alert', watch: { stopId: s.stop_id, stopName: s.stop_name, tripId: trip_id, route: r.route_short_name, headsign: t.trip_headsign } } };
   },
   propose_commute({ from, to, name, days, start, end, minutes_before }) {
-    const mins = (v) => { const m = /^(\d{1,2}):(\d\d)$/.exec(v || ''); if (!m) throw new Error('times must be HH:MM'); return +m[1] * 60 + +m[2]; };
     const c = { name: String(name || `To ${ptOf(to).name}`).slice(0, 40), from: ptOf(from), to: ptOf(to), days: [...new Set((days || []).map(Number).filter((d) => d >= 0 && d <= 6))],
-      startMin: mins(start), endMin: mins(end), minutes: [3, 5, 10, 15].includes(+minutes_before) ? +minutes_before : 5 };
+      startMin: minsOf(start), endMin: minsOf(end), minutes: [3, 5, 10, 15].includes(+minutes_before) ? +minutes_before : 5 };
     if (!c.days.length || c.endMin <= c.startMin) throw new Error('need at least one day and an end after the start');
     return { result: 'Button shown; the user taps it to save', action: { type: 'commute', commute: c } };
   },
@@ -628,15 +628,17 @@ const push = require('./push')({ arrivals: (id) => arrivals(id), alerts, progres
 const auth = require('./auth')();
 const text = (req) => new Promise((ok) => { let b = ''; req.on('data', (c) => { b += c; if (b.length > 1e6) req.destroy(); }); req.on('end', () => ok(b)); });
 const body = async (req) => JSON.parse((await text(req)) || '{}');
+const isHttps = (req) => req.headers['x-forwarded-proto'] === 'https'; // Caddy terminates TLS
+const originOf = (req) => `${isHttps(req) ? 'https' : 'http'}://${req.headers.host}`;
 
 const server = http.createServer(async (req, res) => {
   let u;
   try { u = new URL(req.url, 'http://x'); } catch { return json(res, { error: 'bad request' }, 400); } // e.g. a path of "//" must not crash the server
-  const p = u.pathname;
+  const p = u.pathname, routesParam = () => (u.searchParams.get('routes') || '').split(',').filter(Boolean);
   try {
     if (p === '/login' && req.method === 'POST') {
       const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress; // Caddy sets it
-      const r = await auth.login(new URLSearchParams(await text(req)).get('password'), ip, req.headers['x-forwarded-proto'] === 'https', req.headers['user-agent']);
+      const r = await auth.login(new URLSearchParams(await text(req)).get('password'), ip, isHttps(req), req.headers['user-agent']);
       res.writeHead(303, r && r !== 'locked' ? { location: '/', 'set-cookie': r } : { location: `/login?e=${r || 1}` });
       return res.end();
     }
@@ -659,7 +661,7 @@ const server = http.createServer(async (req, res) => {
       const { tripId, alightIdx, toName } = await body(req).catch(() => ({})), sts = tripStops[tripId];
       if (!sts || !Number.isInteger(alightIdx) || alightIdx < 1 || alightIdx >= sts.length || (toName != null && typeof toName !== 'string')) return json(res, { error: 'bad share' }, 400);
       const token = shares.create({ tripId, alightIdx, to: (toName || '').trim().slice(0, 80) });
-      return json(res, { url: `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}/s/${token}` });
+      return json(res, { url: `${originOf(req)}/s/${token}` });
     }
     // public, no login (auth.js): the share page and the only data it may read (sharedArrival)
     if ((m = p.match(/^\/(s|api\/shared)\/([^/]+)$/))) {
@@ -671,9 +673,9 @@ const server = http.createServer(async (req, res) => {
     }
     if ((m = p.match(/^\/api\/arrivals\/(.+)$/))) return json(res, await arrivals(decodeURIComponent(m[1])));
     if ((m = p.match(/^\/api\/timetable\/(.+)$/))) { const r = timetableFor(decodeURIComponent(m[1]), u.searchParams.get('date')); return r.error ? json(res, r, r.error === 'bad date' ? 400 : 404) : json(res, r.groups, 200, req); }
-    if (p === '/api/nearby') return json(res, await nearby(+u.searchParams.get('lat'), +u.searchParams.get('lon'), (u.searchParams.get('routes') || '').split(',').filter(Boolean)));
+    if (p === '/api/nearby') return json(res, await nearby(+u.searchParams.get('lat'), +u.searchParams.get('lon'), routesParam()));
     if ((m = p.match(/^\/api\/trip\/(.+)$/))) { const t = await tripTimeline(decodeURIComponent(m[1])); return t ? json(res, t) : json(res, { error: 'not found' }, 404); }
-    if (p === '/api/vehicles') return json(res, await vehicles((u.searchParams.get('routes') || '').split(',').filter(Boolean)));
+    if (p === '/api/vehicles') return json(res, await vehicles(routesParam()));
     if (p === '/api/sync') return json(res, sync.merge(req.method === 'POST' ? await body(req) : {}));
     if (p === '/api/push/key') return json(res, { key: push.publicKey });
     if (p === '/api/push/watch' && req.method === 'POST') {
@@ -687,7 +689,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/push/unwatch' && req.method === 'POST') { push.unwatch(await body(req)); return json(res, { ok: true }); }
     if (p === '/api/say') { res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); return res.end(await sayText(u.searchParams.get('stop'))); }
     if (p === '/api/shortcut' && req.method === 'POST') { // a link for Shortcuts' "Get Contents of URL", with its own revocable key when there's a login
-      const key = auth.mint(), base = `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}/api/say`;
+      const key = auth.mint(), base = `${originOf(req)}/api/say`;
       return json(res, { url: key ? `${base}?key=${encodeURIComponent(key)}` : base });
     }
     if (p === '/api/sessions') return json(res, { enabled: auth.enabled, sessions: auth.list(req) });
@@ -710,7 +712,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/status') return json(res, status());
     if (p === '/api/alerts') return json(res, await alerts());
-    if (p === '/api/routemap') return json(res, Object.fromEntries((u.searchParams.get('routes') || '').split(',').filter(Boolean).slice(0, 80).map((r) => [r, routeMap(r)])), 200, req);
+    if (p === '/api/routemap') return json(res, Object.fromEntries(routesParam().slice(0, 80).map((r) => [r, routeMap(r)])), 200, req);
     if (p === '/api/routes') return json(res, search.routeList());
     const file = path.join(__dirname, 'public', p === '/' ? 'index.html' : p === '/login' ? 'login.html' : p);
     if (!file.startsWith(path.join(__dirname, 'public')) || !fs.existsSync(file)) return json(res, { error: 'not found' }, 404);
@@ -727,6 +729,6 @@ refreshStatic().then(() => {
   server.listen(PORT, process.env.HOST || '0.0.0.0', () => console.log(`BetterTransit on http://${process.env.HOST || 'localhost'}:${PORT}`));
   setInterval(refreshStatic, 3600 * 1000); // hourly check; only downloads when >24h old
   // Keep the live feeds fresh even when nobody has the app open, so the first request after a quiet spell doesn't wait on the city
-  const warm = () => ['TripUpdate/TripUpdates.pb', 'Vehicle/VehiclePositions.pb', 'Alert/Alerts.pb'].forEach((f) => feed(f));
+  const warm = () => Object.values(FEEDS).forEach((f) => feed(f));
   warm(); setInterval(() => { warm(); status(); watchRuns().catch((e) => console.error('run watch', e.message)); }, 20000); // status() here so staleness is logged even if nobody asks
 });
