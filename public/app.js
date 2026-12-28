@@ -43,7 +43,8 @@ const icon = (name) => `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="
 const hydrateIcons = (root = document) => root.querySelectorAll('[data-icon]').forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
 hydrateIcons();
 const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-const etaText = (t) => { const m = Math.round((t - Date.now() / 1000) / 60); return m <= 0 ? 'Due' : m + ' min'; };
+const minsUntil = (t) => Math.round((t - Date.now() / 1000) / 60);
+const etaText = (t) => { const m = minsUntil(t); return m <= 0 ? 'Due' : m + ' min'; };
 const ageText = (sec) => (sec < 90 ? sec + 's' : Math.round(sec / 60) + 'm'); // how stale a bus position is
 const geoGranted = () => (navigator.permissions ? navigator.permissions.query({ name: 'geolocation' }).then((r) => r.state === 'granted', () => false) : Promise.resolve(false));
 const badge = (short, color) => `<span class="badge" style="background:#${esc(color || '444')}">${esc(short)}</span>`;
@@ -58,7 +59,7 @@ const toast = (msg, action, onAction) => {
 };
 const WALK_MPS = 1.2; // same walking speed as the planner
 const walkMins = (m) => Math.max(1, Math.round(m / WALK_MPS / 60));
-const leaveText = (t) => { const m = Math.round((t - Date.now() / 1000) / 60); return m < 0 ? 'Too late' : m === 0 ? 'Leave now' : m < 60 ? `Leave in ${m} min` : `Leave at ${clock(t)}`; };
+const leaveText = (t) => { const m = minsUntil(t); return m < 0 ? 'Too late' : m === 0 ? 'Leave now' : m < 60 ? `Leave in ${m} min` : `Leave at ${clock(t)}`; };
 // countdown with its clock time under it; data-eta lets tick() keep it current between fetches
 const etaHtml = (t, sub = '', cls = '') => `<span class="eta ${cls} ${t - Date.now() / 1000 < 180 ? 'soon' : ''}" data-eta="${t}"><span class="n">${etaText(t)}</span>${sub}</span>`;
 const liveDot = '<i class="pulse" role="img" aria-label="Live"></i>';
@@ -106,7 +107,7 @@ function showTab(t) {
 $$('.tabs button').forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
 
 // ---------- search box (shared by Pinned and Plan) ----------
-const KIND_ICON = { route: () => icon('bus'), stop: () => icon('signpost'), dest: () => icon('flag'), place: () => icon('map-pin'), here: () => icon('crosshair'), recent: () => icon('history'), trip: () => icon('route') };
+const KIND_ICON = { route: 'bus', stop: 'signpost', dest: 'flag', place: 'map-pin', here: 'crosshair', recent: 'history', trip: 'route' };
 const titleOf = (it) => (it.kind === 'route' ? `Route ${it.short}` : it.kind === 'here' ? 'Use my location' : it.name);
 const subOf = (it) => (it.kind === 'route' ? it.long : it.sub);
 
@@ -117,7 +118,7 @@ function searchBox({ input, box, kinds, empty, onPick }) {
   let session = crypto.randomUUID ? crypto.randomUUID() : String(Math.random()); // groups keystrokes for Google billing
   const render = (list) => {
     items = list;
-    box.innerHTML = list.map((it, i) => `<div class="sg" role="button" tabindex="0" data-i="${i}"><span class="ico">${KIND_ICON[it.kind]()}</span><span class="t"><b>${esc(titleOf(it))}</b><small>${esc(subOf(it))}</small></span>${onPick.pinsOnly ? `<span class="add">${icon('plus')}</span>` : ''}</div>`).join('');
+    box.innerHTML = list.map((it, i) => `<div class="sg" role="button" tabindex="0" data-i="${i}"><span class="ico">${icon(KIND_ICON[it.kind])}</span><span class="t"><b>${esc(titleOf(it))}</b><small>${esc(subOf(it))}</small></span>${onPick.pinsOnly ? `<span class="add">${icon('plus')}</span>` : ''}</div>`).join('');
   };
   // Typing a number means a route/stop number, so those come first. Typing words usually means a place, so places lead and bus lines trail (max 2).
   const rank = (list, q) => {
@@ -356,7 +357,7 @@ const addRoutePin = (r) => {
   if (!routePins.some((p) => p.short === r.short)) routePins.push({ short: r.short, long: r.long, color: r.color });
   store.set('routePins', routePins); $('#pin-search').value = ''; refreshPins();
 };
-const pinSearch = searchBox({
+searchBox({
   input: $('#pin-search'), box: $('#pin-suggest'), kinds: 'route,stop',
   onPick: Object.assign((it, ctx) => { it.kind === 'route' ? addRoutePin(it) : addStopPin(it); ctx.close(); }, { pinsOnly: true }),
 });
@@ -731,6 +732,11 @@ syncStopAlerts();
 
 // ---------- plan ----------
 const place = { from: null, to: null };
+// fill both ends at once (each {lat, lon, name}), e.g. a recent trip, a commute or a chat answer
+const setEnds = (from, to) => {
+  place.from = { lat: from.lat, lon: from.lon }; place.to = { lat: to.lat, lon: to.lon };
+  $('#from').value = from.name; $('#to').value = to.name;
+};
 // Home / Work: one tap plans a trip there from where you are. Synced between devices like pins.
 const SLOTS = [['home', 'Home'], ['work', 'Work']];
 let saved = store.get('saved', {}), pendingSlot = null, slotMins = {}, slotAt = 0;
@@ -757,7 +763,7 @@ async function loadSlotMins() { // travel time from here to each saved place, sh
   slotAt = Date.now();
   let me; try { me = await here(); } catch { return; }
   for (const k of Object.keys(saved)) api(`/api/plan?from=${me.lat},${me.lon}&to=${saved[k].lat},${saved[k].lon}&depart=0`)
-    .then((r) => { slotMins[k] = r && r.length ? Math.round((r[0].arrive - Date.now() / 1000) / 60) : null; renderPlaces(); }).catch(() => {});
+    .then((r) => { slotMins[k] = r && r.length ? minsUntil(r[0].arrive) : null; renderPlaces(); }).catch(() => {});
 }
 $('#places').onclick = (e) => {
   const b = e.target.closest('button'); if (!b) return;
@@ -784,8 +790,7 @@ function planBox(key) {
     try {
       if (it.kind === 'trip') { // a recent trip: fill both ends
         const from = it.from.here ? { ...(await here()), name: 'My location' } : it.from;
-        place.from = { lat: from.lat, lon: from.lon }; place.to = { lat: it.to.lat, lon: it.to.lon };
-        $('#from').value = from.name; $('#to').value = it.to.name;
+        setEnds(from, it.to);
         ctx.close(); return planTrip();
       }
       const p = it.kind === 'here' ? { ...(await here()), name: 'My location' } : await ctx.coords(it);
@@ -822,7 +827,8 @@ $('#acc').onclick = () => { accessible = !accessible; store.set('accessible', ac
 showAccessible();
 // Leave now, depart at a time, or arrive by a time; the picker only appears for the last two, so it's never a blank box
 let leaveMode = 'now';
-const setWhenAt = (ms) => { const d = new Date(ms); $('#when').value = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }; // the picker wants local time
+const localInput = (ms) => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16); // epoch ms -> datetime-local value (the picker wants local time)
+const setWhenAt = (ms) => { $('#when').value = localInput(ms); };
 const setLeave = (mode) => {
   leaveMode = mode;
   $$('#leave [data-when]').forEach((b) => b.classList.toggle('on', b.dataset.when === mode)); $('#when').hidden = mode === 'now';
@@ -864,7 +870,8 @@ const firstRide = (i) => trips[i].legs.find((l) => l.type === 'ride');
 // l: a ride leg, nl: the ride leg after it (if any) and the walk between them, so a missed connection can be rescued
 const rideWatch = (l, nl, walkMins) => ({ ride: true, tripId: l.trip, alightStopId: l.alight.id, alightIdx: l.alight.idx, stopName: l.alight.name, route: l.route, headsign: l.headsign, minutes: 1,
   ...(nl && { next: { tripId: nl.trip, boardStopId: nl.board.id, boardIdx: nl.boardIdx, walkSecs: walkMins * 60, route: nl.route, stopName: nl.board.name }, to: { lat: place.to.lat, lon: place.to.lon }, alightAt: { lat: l.alight.lat, lon: l.alight.lon } }) });
-const rideLabel = (l) => (watching.has(rideKey({ ride: true, alightStopId: l.alight.id, tripId: l.trip })) ? `${icon('bell-ring')} Stop alert on` : `${icon('bus')} I'm on this bus`);
+const legRideKey = (l) => rideKey({ ride: true, alightStopId: l.alight.id, tripId: l.trip }); // the key rideWatch(l) is stored under
+const rideLabel = (l) => (watching.has(legRideKey(l)) ? `${icon('bell-ring')} Stop alert on` : `${icon('bus')} I'm on this bus`);
 // the native share sheet when there is one, else copy the link
 async function shareLink(url, title = 'My arrival', copied = 'Link copied') {
   if (navigator.share) return void (await navigator.share({ title, url }).catch(() => {}));
@@ -882,7 +889,7 @@ $('#trip').onclick = async (e) => {
   if (b?.dataset.ride) {
     const [o, j] = b.dataset.ride.split(':').map(Number), legs = trips[o].legs, l = legs[j], after = legs.slice(j + 1), ni = after.findIndex((x) => x.type === 'ride');
     await toggleWatch(rideWatch(l, ni < 0 ? null : after[ni], after.slice(0, Math.max(ni, 0)).reduce((n, x) => n + x.mins, 0)));
-    const k = rideKey({ ride: true, alightStopId: l.alight.id, tripId: l.trip }), on = watching.has(k);
+    const k = legRideKey(l), on = watching.has(k);
     setRideEnd(k, on && l.arr);
     if (on && navigator.wakeLock) toast(`Will tell you when ${l.alight.name} is next · screen stays on`);
     b.classList.toggle('on', on);
@@ -915,7 +922,8 @@ const setRideEnd = (k, at) => {
   if (at) rideEnds[k] = at;
   store.set('rideEnds', rideEnds); keepAwake();
 };
-const riding = () => Object.entries(rideEnds).some(([k, t]) => watching.has(k) && t > Date.now() / 1000 - 300);
+const activeRides = () => Object.keys(rideEnds).filter((k) => watching.has(k) && rideEnds[k] > Date.now() / 1000 - 300); // ride keys still on (ride|stop|trip)
+const riding = () => activeRides().length > 0;
 async function keepAwake() {
   const want = riding() && !document.hidden;
   if (want && !wakeLock && !waking && navigator.wakeLock) {
@@ -927,7 +935,7 @@ async function keepAwake() {
 // "4 stops to go · off at 5:12" on each ride leg you're on, from the bus's live position (else the timetable)
 async function refreshRides() {
   await Promise.all($$('#trip [data-left]').map(async (el) => {
-    const [o, j] = el.dataset.left.split(':').map(Number), l = trips[o]?.legs[j], k = l && rideKey({ ride: true, alightStopId: l.alight.id, tripId: l.trip });
+    const [o, j] = el.dataset.left.split(':').map(Number), l = trips[o]?.legs[j], k = l && legRideKey(l);
     if (!l || !watching.has(k)) return void (el.hidden = true);
     let t; try { t = await api('/api/trip/' + encodeURIComponent(l.trip)); } catch { return; }
     const now = Date.now() / 1000, off = t.stops[l.alight.idx];
@@ -952,7 +960,7 @@ function tripCard(r, i) {
     ? `<div class="tw">${icon('footprints')} ${l.mins} min</div>`
     : `${l.stayOn ? `<div class="tw">${icon('repeat')} Stay on: becomes Route ${esc(l.route)} to ${esc(l.headsign)}</div>` : ''}${l.risk ? `<div class="tw warn">${icon('triangle-alert')} Tight transfer: the ${esc(l.risk.route)} is 3+ min late ${l.risk.late}% of the time here</div>` : ''}${l.ghost ? `<div class="tw warn">${icon('ghost')} ${ghostText(l.ghost)} on this run</div>` : ''}<div class="ride" style="--c:#${esc(l.color || '444')}">${stopRow(l.dep, l.from)}
         <div class="tb">${badge(l.route, l.color)}<span class="hs">${esc(l.headsign)}</span>${l.live ? `<span class="live">${liveDot}live</span>` : ''}${l.last ? lastBus : ''}<small>${[`${Math.round((l.arr - l.dep) / 60)} min`, `${l.stops} ${icon('signpost')}`, ...busBits(l)].filter(Boolean).join(' · ')}</small>
-          ${l.alight ? `<div class="left" data-left="${i}:${j}" role="status" hidden></div><div class="rbtns"><button class="btn rbtn ${watching.has(rideKey({ ride: true, alightStopId: l.alight.id, tripId: l.trip })) ? 'on' : ''}" data-ride="${i}:${j}">${rideLabel(l)}</button><button class="btn rbtn" data-share="${i}:${j}">${icon('share-2')} Share arrival</button></div>` : ''}</div>
+          ${l.alight ? `<div class="left" data-left="${i}:${j}" role="status" hidden></div><div class="rbtns"><button class="btn rbtn ${watching.has(legRideKey(l)) ? 'on' : ''}" data-ride="${i}:${j}">${rideLabel(l)}</button><button class="btn rbtn" data-share="${i}:${j}">${icon('share-2')} Share arrival</button></div>` : ''}</div>
         ${stopRow(l.arr, l.to)}</div>`).join('');
   // the bus you catch first: pin its stop or get an alert before it arrives there
   const first = rides[0], act = first && first.trip ? `<div class="btnrow"><button class="btn ${isStopPinned(first.board) ? 'on' : ''}" data-tpin="${i}">${tripPinLabel(first)}</button>
@@ -990,8 +998,7 @@ $('#commutes').onclick = (e) => {
     const i = commutes.indexOf(c); commutes.splice(i, 1); saveCommutes();
     return toast(`Removed ${c.name}`, 'Undo', () => { commutes.splice(Math.min(i, commutes.length), 0, c); saveCommutes(); });
   }
-  place.from = { lat: c.from.lat, lon: c.from.lon }; place.to = { lat: c.to.lat, lon: c.to.lon }; // tap the row to plan it now
-  $('#from').value = c.from.name; $('#to').value = c.to.name;
+  setEnds(c.from, c.to); // tap the row to plan it now
   planTrip();
 };
 // Save the trip on screen as a commute: which days and hours to watch, and how long before you need to leave to be told
@@ -1034,12 +1041,10 @@ renderCommutes(); syncCommutes();
 // ---------- ask ----------
 // Chat answered from the app's own data (server: chat.js). The history only lives while the sheet is open. Anything it sets up
 // comes back as an action button, and nothing changes until it is tapped; each action reuses the code its normal button runs.
-const localInput = (t) => new Date(t * 1000 - new Date(t * 1000).getTimezoneOffset() * 60000).toISOString().slice(0, 16); // epoch -> datetime-local value
 const ACTIONS = {
   plan: { label: () => `${icon('navigation')} Show in Plan`, run: (a, close) => {
-    place.from = { lat: a.from.lat, lon: a.from.lon }; place.to = { lat: a.to.lat, lon: a.to.lon };
-    $('#from').value = a.from.name; $('#to').value = a.to.name;
-    $('#when').value = a.mode === 'now' ? '' : localInput(a.time);
+    setEnds(a.from, a.to);
+    $('#when').value = a.mode === 'now' ? '' : localInput(a.time * 1000);
     close(); setLeave(a.mode); // plans the trip
   } },
   pin_stop: { label: (a) => `${icon('pin')} Pin ${esc(a.stop.name)}`, run: (a) => { if (!isStopPinned(a.stop)) toggleStopPin(a.stop); toast(`Pinned ${a.stop.name}`); } },
@@ -1258,7 +1263,7 @@ function drawDots() {
 
 // Follow my bus: while "I'm on this bus" is on, a button on the map keeps your bus in view. Panning the map yourself stops it.
 let follow = false;
-const ridingTrips = () => new Set(Object.entries(rideEnds).filter(([k, t]) => watching.has(k) && t > Date.now() / 1000 - 300).map(([k]) => k.split('|').slice(2).join('|'))); // ride|stop|trip
+const ridingTrips = () => new Set(activeRides().map((k) => k.split('|').slice(2).join('|')));
 const syncFollow = (on) => { const b = $('#follow'); b.hidden = !on; if (!on) follow = false; b.classList.toggle('on', follow); b.setAttribute('aria-pressed', follow); };
 async function refreshMap() {
   if (!map) return;

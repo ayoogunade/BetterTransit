@@ -8,4 +8,4 @@ const isArtic = (label) => {
   return Number.isInteger(n) && ARTIC.some(([a, b]) => n >= a && n <= b);
 };
 
-module.exports = { isArtic, ARTIC };
+module.exports = { isArtic };

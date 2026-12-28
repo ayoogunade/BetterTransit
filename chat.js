@@ -96,4 +96,3 @@ module.exports = function createChat({ key = process.env.GEMINI_API_KEY, model =
     },
   };
 };
-module.exports.DECLS = DECLS;
