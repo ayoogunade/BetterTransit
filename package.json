@@ -14,14 +14,14 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "adm-zip": "^0.6.1",
-    "bcryptjs": "^2.4.3",
+    "adm-zip": "^0.6.3",
+    "bcryptjs": "^3.0.3",
     "csv-parse": "^7.0.3",
     "gtfs-realtime-bindings": "^1.1.1",
     "web-push": "^3.6.7"
   },
   "devDependencies": {
     "leaflet": "^1.9.4",
-    "lucide-static": "^1.57.0"
+    "lucide-static": "^1.96.0"
   }
 }
