@@ -84,6 +84,8 @@ setInterval(tick, 5000);
 const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), ms))]);
 // a fix up to a minute old is fine (this runs every 20s); the long timeout covers someone taking a while to answer the permission prompt
 const here = () => new Promise((ok, no) => navigator.geolocation.getCurrentPosition((p) => ok({ lat: p.coords.latitude, lon: p.coords.longitude }), no, { enableHighAccuracy: true, timeout: 30000, maximumAge: 60000 }));
+// Why here() failed, in words: a blocked permission needs the phone's Settings, anything else is worth another try
+const locFail = (e) => toast(e?.code === 1 ? 'Location is blocked: allow it in Settings' : 'Location unavailable');
 
 let pins = store.get('pins', []);            // stops: {id, name, lat, lon}. Shown everywhere, regardless of location
 let routePins = store.get('routePins', []);  // routes: {short, long, color}
@@ -427,7 +429,9 @@ function stopCard(p, list, nearby = false) {
     </div>`);
   // pinned stops show the next bus you can board (and any cancelled / drop-off one before it); the rest sit behind a chevron
   const lead = Math.max(1, list.slice(0, items.length).findIndex(canBoard) + 1);
-  const rows = !items.length ? `<div class="empty">No upcoming buses${shown || own ? ' on your routes' : ''}</div>`
+  // a pin whose arrivals never arrived (offline, or just added) says so instead of claiming there are no buses
+  const rows = !nearby && !pinLists.has(p.id) ? (offline ? emptyMsg('Could not load arrivals.', true) : '<div class="empty">Loading arrivals…</div>')
+    : !items.length ? `<div class="empty">No upcoming buses${shown || own ? ' on your routes' : ''}</div>`
     : nearby || items.length <= lead ? items.join('')
     : items.slice(0, lead).join('') + `<div class="more">${items.slice(lead).join('')}</div><button class="morebtn" data-more="${esc(p.id)}">${icon('chevron-down')} <span>${items.length - lead} more</span></button>`;
   const mins = stopAlerts[p.id], belled = mins || list.some((a) => watching.has(watchKey(p.id, a.trip)));
@@ -457,7 +461,8 @@ function routeCard(r, buses) {
       <span class="hs">${b.next ? 'Next: ' + esc(b.next.stop) : 'In service'}${b.label || b.occ != null ? `<small>${busBits(b).filter(Boolean).join(' · ')}</small>` : ''}</span>
       ${b.next ? etaHtml(b.next.time, age) : `<span class="eta">${age}</span>`}
     </div>`;
-    }).join('')).join('') : '<div class="empty">No buses in service right now</div>';
+    }).join('')).join('') : !busesFor.has(r.short) ? (offline ? emptyMsg('Could not load buses.', true) : '<div class="empty">Loading buses…</div>')
+    : '<div class="empty">No buses in service right now</div>';
   return `<div class="card"><h2>${badge(r.short, r.color)}<span class="name">${esc(r.long)}</span>
     <button data-maproute="${esc(r.short)}" aria-label="Show on map">${icon('map')}</button><button data-unroute="${esc(r.short)}" aria-label="Unpin">${icon('x')}</button></h2>
     ${alertChip((alertList || []).filter((x) => x.routes.includes(r.short)))}${body}<div class="btnrow"><button class="btn" data-addstop="${esc(r.short)}">${icon('plus')} Pin stops on this route</button></div></div>`;
@@ -465,7 +470,7 @@ function routeCard(r, buses) {
 
 // Pinned stops can be shown in your own order (drag or arrows in reorder mode), by next bus, or by name.
 // Both the sort choice and "My order" (the pins list itself) sync between devices.
-let pinLists = new Map(), pinBuses = [], reordering = false, stopSort = store.get('stopSort', 'mine');
+let pinLists = new Map(), pinBuses = [], busesFor = new Set(), reordering = false, stopSort = store.get('stopSort', 'mine'); // busesFor: the pinned routes pinBuses was fetched for
 const SORTS = { mine: 'My order', next: 'Next bus', name: 'Name' };
 const nextTime = (p) => { const a = (pinLists.get(p.id) || []).find((x) => atStop(p.id, x.route) && canBoard(x) && x.time > Date.now() / 1000 - 30); return a ? a.time : Infinity; }; // ignore buses already gone
 const sortedPins = () => (stopSort === 'next' ? [...pins].sort((a, b) => nextTime(a) - nextTime(b)) : stopSort === 'name' ? [...pins].sort((a, b) => stopName(a).localeCompare(stopName(b))) : pins);
@@ -490,29 +495,29 @@ async function refreshPins() {
     pinRoutes = new Set([...lists.flat().map((a) => a.route), ...routePins.map((r) => r.short)]);
     syncRouteAlerts(); // no-op unless the routes or stops changed
     const old = cachedAt, now = Date.now() / 1000; // the service worker's offline copy: say how old it is, and drop buses long gone
-    pinLists = new Map(pins.map((p, i) => [p.id, old ? lists[i].filter((a) => a.time > now - 60) : lists[i]])); pinBuses = buses;
+    pinLists = new Map(pins.map((p, i) => [p.id, old ? lists[i].filter((a) => a.time > now - 60) : lists[i]])); pinBuses = buses; busesFor = new Set(routePins.map((r) => r.short));
     updatedAt = old || now; offline = !!old;
     renderPins();
-  } catch { offline = true; if (!updatedAt) renderPins(); } // never fetched: drop the loading placeholders
+  } catch { offline = true; renderPins(); } // drops the loading placeholders, and a pin added offline shows up with a Retry
   tick();
 }
 
 // "Near you": stops within 800 m with their next buses. Loads by itself once location is allowed; until then a button asks for it.
-let nearbyData = null;
+let nearbyData = null, nearbyFailed = false; // nearbyFailed: located you, but the stops didn't load
 function renderNearby() {
   $('#nearby').innerHTML = '<div class="section-title">Near you</div>' + (nearbyData
     ? nearbyData.map((p) => stopCard(p, p.arrivals, true)).join('') || '<div class="empty">No buses near you right now</div>'
+    : nearbyFailed ? `<div class="card">${emptyMsg('Could not load stops near you.', true)}</div>`
     : `<div class="card"><button class="btn" data-locate>${icon('locate-fixed')} Show buses near me</button></div>`);
 }
 async function refreshNearby(ask = false) {
   if (!ask && !(await geoGranted())) return renderNearby();
   if (!nearbyData) $('#nearby').innerHTML = '<div class="section-title">Near you</div>' + skeleton(2);
-  try {
-    const me = await here();
-    myPos = me; renderPins(); // pinned cards can now say when to leave (no refetch)
-    nearbyData = shown && !shown.length ? [] : await api(`/api/nearby?lat=${me.lat}&lon=${me.lon}${shown ? '&routes=' + shown.map(encodeURIComponent).join(',') : ''}`);
-  }
-  catch { if (ask) toast('Location unavailable'); }
+  let me;
+  try { me = await here(); } catch (e) { if (ask) locFail(e); return renderNearby(); }
+  myPos = me; renderPins(); // pinned cards can now say when to leave (no refetch)
+  try { nearbyData = shown && !shown.length ? [] : await api(`/api/nearby?lat=${me.lat}&lon=${me.lon}${shown ? '&routes=' + shown.map(encodeURIComponent).join(',') : ''}`); nearbyFailed = false; }
+  catch { nearbyFailed = true; } // older results stay up on a blip; with none, the section says so and offers Retry
   renderNearby();
 }
 
@@ -684,6 +689,7 @@ $('#pins').onclick = $('#nearby').onclick = (e) => {
   }
   if (t.dataset.more) { const open = t.closest('.card').classList.toggle('open'); return open ? openStops.add(t.dataset.more) : openStops.delete(t.dataset.more); }
   if (t.dataset.locate !== undefined) return refreshNearby(true);
+  if (t.dataset.retry !== undefined) return t.closest('#nearby') ? refreshNearby(true) : refreshPins();
   if (t.dataset.pin) { toggleStopPin({ id: t.dataset.pin, name: t.dataset.name, lat: +t.dataset.lat, lon: +t.dataset.lon }); return renderNearby(); }
   if (t.dataset.unpin) { // no refetch (the arrivals are still in pinLists), and Undo puts it back where it was, alerts included
     const i = pins.findIndex((p) => p.id === t.dataset.unpin), p = pins[i], mins = stopAlerts[p.id];
@@ -748,7 +754,7 @@ async function goTo(k) {
   place.to = { lat: saved[k].lat, lon: saved[k].lon }; $('#to').value = saved[k].name;
   if (!place.from) {
     try { place.from = await here(); $('#from').value = 'My location'; }
-    catch { toast('Location unavailable'); return $('#from').focus(); }
+    catch (e) { locFail(e); return $('#from').focus(); }
   }
   planTrip();
 }
@@ -800,7 +806,7 @@ function planBox(key) {
       if (it.kind !== 'here') remember({ name: p.name, sub: p.sub || '', lat: p.lat, lon: p.lon });
       ctx.close();
       planTrip();
-    } catch { toast(it.kind === 'here' ? 'Location unavailable' : 'Could not load that place'); }
+    } catch (e) { e?.code || it.kind === 'here' ? locFail(e) : toast('Could not load that place'); } // "My location" (or a recent trip from it) can fail on location
   }
   searchBox({
     input, box: $('#' + key + '-suggest'), kinds: 'route,stop,dest,place',
@@ -1178,7 +1184,7 @@ function initMap() {
       const p = await here(), ll = [p.lat, p.lon];
       meMarker ||= L.marker(ll, { icon: L.divIcon({ className: '', html: '<div class="me"></div>', iconSize: [16, 16] }) }).addTo(map);
       meMarker.setLatLng(ll); map.setView(ll, 15);
-    } catch { toast('Location unavailable'); }
+    } catch (e) { locFail(e); }
   };
   syncSeg();
 }
@@ -1257,13 +1263,14 @@ function drawDots() {
 }
 
 // Follow my bus: while "I'm on this bus" is on, a button on the map keeps your bus in view. Panning the map yourself stops it.
-let follow = false;
+let follow = false, mapFailed = false;
 const ridingTrips = () => new Set(Object.entries(rideEnds).filter(([k, t]) => watching.has(k) && t > Date.now() / 1000 - 300).map(([k]) => k.split('|').slice(2).join('|'))); // ride|stop|trip
 const syncFollow = (on) => { const b = $('#follow'); b.hidden = !on; if (!on) follow = false; b.classList.toggle('on', follow); b.setAttribute('aria-pressed', follow); };
 async function refreshMap() {
   if (!map) return;
   let all;
-  try { all = await api('/api/vehicles'); } catch { return; }
+  try { all = await api('/api/vehicles'); mapFailed = false; }
+  catch { if (!mapFailed) toast('Could not load buses on the map'); mapFailed = true; return; } // once per outage, not every 20s
   const rq = $('#maproute').value.trim(), mine = ridingTrips(), me = all.find((b) => mine.has(b.trip));
   const show = all.filter((b) => b === me || (rq ? num(b.route) === num(rq) : mapMode === 'pins' ? b.route && pinRoutes.has(b.route) : routeOn(b.route))); // your own bus always shows
   syncFollow(!!me);
@@ -1285,6 +1292,7 @@ async function refreshMap() {
     }
     if (p.lat) L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: '<div class="stopdot"></div>', iconSize: [14, 14] }) }).bindPopup(esc(stopName(p))).addTo(stopLayer);
   }
+  if (fitNext && rq && !show.length) { toast(`No buses on Route ${rq} right now`); fitNext = false; } // an empty map otherwise looks broken
   if (fitNext && show.length) { map.fitBounds(L.latLngBounds(show.map((b) => [b.lat, b.lon])).pad(0.25), { maxZoom: 15 }); fitNext = false; }
 }
 
@@ -1366,6 +1374,7 @@ function openQuietSheet() {
 }
 
 async function refreshAlerts() {
+  if (!alertList) $('#alerts').innerHTML = emptyMsg('Loading alerts…'); // first open (or still nothing): not a blank tab
   await loadAlerts();
   if (!alertList) return ($('#alerts').innerHTML = emptyMsg('Alerts need a connection.', true));
   const a = alertList.filter((x) => !x.routes.length || x.routes.some(routeOn)), hidden = alertList.length - a.length; // alerts with no route are system-wide: always shown
