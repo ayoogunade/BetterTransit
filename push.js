@@ -14,7 +14,8 @@ const DIR = path.join(__dirname, 'data');
 const KEYS = path.join(DIR, 'vapid.json');
 const WATCHES = path.join(DIR, 'watches.json');
 const loadJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
-const save = (f, v) => { fs.mkdirSync(DIR, { recursive: true }); fs.writeFileSync(f, JSON.stringify(v)); };
+// write then rename: a crash mid-write must not leave half a file, which would load as no watches (or new VAPID keys, orphaning every subscription)
+const save = (f, v) => { fs.mkdirSync(DIR, { recursive: true }); fs.writeFileSync(f + '.tmp', JSON.stringify(v)); fs.renameSync(f + '.tmp', f); };
 
 // Browsers only hand out subscriptions on their vendor's push service. Anything else would make the server POST to an address of the caller's choosing.
 const PUSH_HOSTS = ['googleapis.com', 'mozilla.com', 'push.apple.com', 'notify.windows.com'];

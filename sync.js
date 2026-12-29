@@ -12,13 +12,14 @@ module.exports = function createSync(file = FILE) {
   try { state = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
   return {
     // merge incoming {key: {v, t}} (newer t wins) and return everything
-    merge(incoming = {}) {
+    merge(incoming) {
+      incoming = incoming && typeof incoming === 'object' ? incoming : {}; // a body of `null` must not throw
       let changed = false;
       for (const k of KEYS) {
         const c = incoming[k];
         if (c && typeof c.t === 'number' && 'v' in c && c.t > (state[k]?.t || 0)) { state[k] = { v: c.v, t: c.t }; changed = true; }
       }
-      if (changed) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(state)); }
+      if (changed) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file + '.tmp', JSON.stringify(state)); fs.renameSync(file + '.tmp', file); } // a crash mid-write must not wipe every device's settings
       return state;
     },
     // current value of one key (undefined if never set): the server reads settings this way

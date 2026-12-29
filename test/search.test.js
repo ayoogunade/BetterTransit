@@ -48,3 +48,15 @@ test('routeStops merges short trip variants into their direction, in order, main
 test('empty query returns nothing', async () => {
   assert.deepStrictEqual(await search.suggest('  ', ['route', 'stop']), []);
 });
+
+test('routeStops for a lettered route does not pull in every other lettered route', () => {
+  const lettered = {
+    ...data,
+    routes: { ...data.routes, dt: { route_id: 'dt', route_short_name: 'DT', route_long_name: 'Downtown', route_color: '000000' }, ex: { route_id: 'ex', route_short_name: 'EX', route_long_name: 'Express', route_color: '000000' } },
+    trips: { g: { route_id: 'dt', trip_headsign: 'Downtown', service_id: 's', direction_id: '0' }, h: { route_id: 'ex', trip_headsign: 'Express', service_id: 's', direction_id: '0' } },
+    tripStops: { g: [{ stop: '12', seq: 1 }], h: [{ stop: '3296', seq: 1 }] },
+  };
+  const dirs = createSearch(() => lettered).routeStops('DT');
+  assert.deepStrictEqual(dirs.map((d) => d.headsign), ['Downtown']);
+  assert.deepStrictEqual(dirs[0].stops.map((s) => s.id), ['12']);
+});
