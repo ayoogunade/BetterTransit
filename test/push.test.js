@@ -8,7 +8,7 @@ let duringSend = null; // lets a test act while a notification is in flight
 const realLoad = Module._load;
 Module._load = function (req, ...rest) {
   if (req === 'web-push') return { generateVAPIDKeys: () => ({ publicKey: 'pub', privateKey: 'priv' }), setVapidDetails() {}, sendNotification: async (sub, payload) => { await duringSend?.(); sent.push(JSON.parse(payload)); } };
-  if (req === 'fs') { const fs = realLoad.call(this, req, ...rest); return { ...fs, writeFileSync() {}, mkdirSync() {}, readFileSync: () => { throw new Error('none'); } }; }
+  if (req === 'fs') { const fs = realLoad.call(this, req, ...rest); return { ...fs, writeFileSync() {}, renameSync() {}, mkdirSync() {}, readFileSync: () => { throw new Error('none'); } }; }
   return realLoad.call(this, req, ...rest);
 };
 const createPush = require('../push');

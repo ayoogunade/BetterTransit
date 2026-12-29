@@ -42,3 +42,10 @@ test('date validation: real YYYY-MM-DD only', () => {
   assert.strictEqual(tt.parseDate('2026-03-07').toISOString().slice(0, 10), '2026-03-07');
   for (const bad of ['', 'x', '2026-02-30', '2026-13-01', '26-01-01', '2026-1-1', '2026-01-01T00']) assert.strictEqual(tt.parseDate(bad), null, bad);
 });
+
+test('firstServiceDate: the earliest calendar start or added date, so a schedule published ahead of time can wait for its first day', () => {
+  const { firstServiceDate } = createTimetable;
+  assert.strictEqual(firstServiceDate([{ start_date: '20270103' }, { start_date: '20270320' }], [{ date: '20270104', exception_type: '1' }]), 20270103);
+  assert.strictEqual(firstServiceDate([{ start_date: '20270103' }], [{ date: '20261231', exception_type: '1' }, { date: '20261230', exception_type: '2' }]), 20261231); // removed days don't count
+  assert.strictEqual(firstServiceDate([], []), null);
+});

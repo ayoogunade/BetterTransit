@@ -22,3 +22,9 @@ module.exports = ({ routes, trips, tripStops, stopTimesByStop, childrenOf }) => 
     return [...groups.values()].sort((a, b) => a.route.localeCompare(b.route, undefined, { numeric: true }) || a.times[0] - b.times[0]);
   },
 });
+// First date (YYYYMMDD number) a schedule has any service, from its calendar.txt / calendar_dates.txt rows; null if none.
+// The city publishes the next schedule weeks ahead in a zip that no longer has the current one (see refreshStatic).
+module.exports.firstServiceDate = (calendar = [], calDates = []) => {
+  const dates = [...calendar.map((c) => +c.start_date), ...calDates.filter((d) => d.exception_type === '1').map((d) => +d.date)].filter((n) => n > 0);
+  return dates.length ? dates.reduce((a, b) => Math.min(a, b)) : null;
+};

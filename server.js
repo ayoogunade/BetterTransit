@@ -23,6 +23,7 @@ const GTFS_URL = 'https://apps5.saskatoon.ca/data/gtfs/google_transit.zip';
 const REFRESH_MS = 24 * 3600 * 1000;
 const read = (f) =>
   parse(fs.readFileSync(path.join(GTFS_DIR, f)), { columns: true, skip_empty_lines: true, trim: true });
+const { firstServiceDate } = require('./timetable');
 const toSecs = (t) => { const [h, m, s] = t.split(':').map(Number); return h * 3600 + m * 60 + s; };
 
 const lastCache = new Map(); // service day|stop -> Map(route|headsign -> its last trip), see lastTrips
@@ -56,14 +57,24 @@ function loadStatic() {
 async function refreshStatic() {
   const marker = path.join(GTFS_DIR, '.fetched');
   const have = fs.existsSync(marker) && fs.existsSync(path.join(GTFS_DIR, 'stop_times.txt'));
-  const old = have ? JSON.parse(fs.readFileSync(marker, 'utf8')) : null;
-  if (have && Date.now() - old.at < REFRESH_MS) return !stops && (loadStatic(), true);
+  let old = null; try { old = have ? JSON.parse(fs.readFileSync(marker, 'utf8')) : null; } catch {} // a half-written marker just means "download again"
+  if (old && Date.now() - old.at < REFRESH_MS) return !stops && (loadStatic(), true);
   try {
     const res = await fetch(GTFS_URL);
     if (!res.ok) throw new Error(res.status);
     const buf = Buffer.from(await res.arrayBuffer());
     const hash = crypto.createHash('md5').update(buf).digest('hex');
     const changed = !old || old.hash !== hash;
+    // A zip that only starts on a later date (the next schedule, published weeks ahead) would leave today with no buses:
+    // keep the current one, and look again by the new one's first day
+    const zip = changed && have && new AdmZip(buf), csv = (f) => { const e = zip.getEntry(f); return e ? parse(e.getData(), { columns: true, skip_empty_lines: true, trim: true }) : []; };
+    const start = zip && firstServiceDate(csv('calendar.txt'), csv('calendar_dates.txt'));
+    if (start && start > +dayOf(Date.now() / 1000).replace(/-/g, '')) {
+      const startsAt = Date.parse(`${String(start).replace(/(\d{4})(\d\d)(\d\d)/, '$1-$2-$3')}T00:00:00Z`) - TZ_OFFSET_SEC * 1000;
+      fs.writeFileSync(marker, JSON.stringify({ at: Math.min(Date.now(), startsAt - REFRESH_MS), hash: old && old.hash }));
+      console.log('next schedule starts', start, '- keeping the current one until then');
+      return !stops && (loadStatic(), true);
+    }
     if (changed) { fs.mkdirSync(GTFS_DIR, { recursive: true }); new AdmZip(buf).extractAllTo(GTFS_DIR, true); }
     fs.writeFileSync(marker, JSON.stringify({ at: Date.now(), hash }));
     if (changed || !stops) { loadStatic(); console.log('schedule loaded', changed ? '(updated)' : ''); }
@@ -363,11 +374,13 @@ async function alerts() {
     id: e.id,
     stops: [...new Set((e.alert.informedEntity || []).map((i) => i.stopId).filter(Boolean))],
     start: Number(((e.alert.activePeriod || [])[0] || {}).start || 0),
+    // no period means always on; otherwise one period must cover now (an unset end decodes as 0: open-ended)
+    active: !(e.alert.activePeriod || []).length || e.alert.activePeriod.some((ap) => Number(ap.start || 0) <= now && (!Number(ap.end || 0) || Number(ap.end) > now)),
     header: text(e.alert.headerText),
     description: text(e.alert.descriptionText),
     routes: (e.alert.informedEntity || []).map((i) => (routes[i.routeId] || {}).route_short_name).filter(Boolean),
   }));
-  return list.filter((a) => a.start <= now).sort((a, b) => b.start - a.start); // newest first
+  return list.filter((a) => a.active).map(({ active, ...a }) => a).sort((a, b) => b.start - a.start); // newest first
 }
 
 // Stops within 800 m of a point (nearest first, max 5) that have buses coming. Hubs are skipped: their child stops are listed individually.
@@ -480,7 +493,7 @@ async function sharedArrival(link) {
   if (!st) return null;
   const [p, buses] = await Promise.all([rideProgress(link.tripId), vehicles([t.route])]), bus = buses.find((b) => b.trip === link.tripId);
   return { route: t.route, color: t.color, headsign: t.headsign, to: link.to || st.name, arrive: st.time, live: t.live, cancelled: t.cancelled,
-    left: p && p.next === null ? 0 : p && p.next != null ? Math.max(1, link.alightIdx - p.next + 1) : null, bus: bus ? { lat: bus.lat, lon: bus.lon } : null, expiresAt: Math.floor(link.expiresAt / 1000) };
+    left: p && (p.next === null || p.next > link.alightIdx) ? 0 : p && p.next != null ? link.alightIdx - p.next + 1 : null, bus: bus ? { lat: bus.lat, lon: bus.lon } : null, expiresAt: Math.floor(link.expiresAt / 1000) };
 }
 
 // One stop's departures on a local date (default today), grouped by route + headsign; hubs merge their children like arrivals()
@@ -667,7 +680,7 @@ const server = http.createServer(async (req, res) => {
       res.setHeader('cache-control', 'no-store'); res.setHeader('referrer-policy', 'no-referrer'); res.setHeader('x-robots-tag', 'noindex');
       if (m[1] !== 's') { const d = link && (await sharedArrival(link)); return d ? json(res, d) : json(res, { error: 'expired' }, 404); }
       res.writeHead(link ? 200 : 404, { 'content-type': 'text/html' });
-      return fs.createReadStream(path.join(__dirname, 'public', 'share.html')).pipe(res);
+      return fs.createReadStream(path.join(__dirname, 'public', 'share.html')).on('error', () => res.destroy()).pipe(res);
     }
     if ((m = p.match(/^\/api\/arrivals\/(.+)$/))) return json(res, await arrivals(decodeURIComponent(m[1])));
     if ((m = p.match(/^\/api\/timetable\/(.+)$/))) { const r = timetableFor(decodeURIComponent(m[1]), u.searchParams.get('date')); return r.error ? json(res, r, r.error === 'bad date' ? 400 : 404) : json(res, r.groups, 200, req); }
@@ -685,7 +698,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/push/test' && req.method === 'POST') { const err = await push.test((await body(req)).sub); return json(res, err ? { error: err } : { ok: true }, err ? 400 : 200); }
     if (p === '/api/push/unwatch' && req.method === 'POST') { push.unwatch(await body(req)); return json(res, { ok: true }); }
-    if (p === '/api/say') { res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); return res.end(await sayText(u.searchParams.get('stop'))); }
+    if (p === '/api/say') { const t = await sayText(u.searchParams.get('stop')); res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); return res.end(t); } // headers only once the text is ready, so an error can still answer 500
     if (p === '/api/shortcut' && req.method === 'POST') { // a link for Shortcuts' "Get Contents of URL", with its own revocable key when there's a login
       const key = auth.mint(), base = `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}/api/say`;
       return json(res, { url: key ? `${base}?key=${encodeURIComponent(key)}` : base });
@@ -713,11 +726,12 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/routemap') return json(res, Object.fromEntries((u.searchParams.get('routes') || '').split(',').filter(Boolean).slice(0, 80).map((r) => [r, routeMap(r)])), 200, req);
     if (p === '/api/routes') return json(res, search.routeList());
     const file = path.join(__dirname, 'public', p === '/' ? 'index.html' : p === '/login' ? 'login.html' : p);
-    if (!file.startsWith(path.join(__dirname, 'public')) || !fs.existsSync(file)) return json(res, { error: 'not found' }, 404);
+    if (!file.startsWith(path.join(__dirname, 'public')) || !fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return json(res, { error: 'not found' }, 404); // a folder (/vendor) would crash the stream
     res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
-    fs.createReadStream(file).pipe(res);
+    fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
   } catch (e) {
     console.error(e);
+    if (res.headersSent) return res.destroy(); // a second writeHead would throw out of this handler and take the process down
     json(res, { error: 'server error' }, 500);
   }
 });
@@ -725,7 +739,7 @@ const server = http.createServer(async (req, res) => {
 process.on('SIGTERM', () => { try { history.flush(); } finally { process.exit(0); } }); // systemd restarts on every deploy
 refreshStatic().then(() => {
   server.listen(PORT, process.env.HOST || '0.0.0.0', () => console.log(`BetterTransit on http://${process.env.HOST || 'localhost'}:${PORT}`));
-  setInterval(refreshStatic, 3600 * 1000); // hourly check; only downloads when >24h old
+  setInterval(() => refreshStatic().catch((e) => console.error('schedule check', e.message)), 3600 * 1000); // hourly check; only downloads when >24h old
   // Keep the live feeds fresh even when nobody has the app open, so the first request after a quiet spell doesn't wait on the city
   const warm = () => ['TripUpdate/TripUpdates.pb', 'Vehicle/VehiclePositions.pb', 'Alert/Alerts.pb'].forEach((f) => feed(f));
   warm(); setInterval(() => { warm(); status(); watchRuns().catch((e) => console.error('run watch', e.message)); }, 20000); // status() here so staleness is logged even if nobody asks

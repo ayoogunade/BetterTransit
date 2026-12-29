@@ -37,3 +37,16 @@ test('quiet hours sync between devices like the other settings, and get() reads 
   assert.deepStrictEqual(s.get('quietHours'), quiet);
   assert.strictEqual(s.get('nothingSetYet'), undefined);
 });
+
+test('a null or non-object body is treated as no changes, not a crash', () => {
+  const s = createSync(tmp());
+  s.merge({ pins: { v: [1], t: 1 } });
+  assert.deepStrictEqual(s.merge(null).pins, { v: [1], t: 1 });
+  assert.deepStrictEqual(s.merge('x').pins, { v: [1], t: 1 });
+});
+
+test('saves by write-then-rename, so no temp file is left behind', () => {
+  const f = tmp();
+  createSync(f).merge({ pins: { v: [1], t: 1 } });
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(f)), ['sync.json']);
+});

@@ -120,7 +120,8 @@ module.exports = function createSearch(data) {
   // (e.g. ending at a terminal), so each direction merges the stop sequences of ALL its trip variants, keeping order.
   function routeStops(short) {
     const d = index();
-    const ids = new Set(Object.values(d.routes).filter((r) => r.route_short_name === short || num(r.route_short_name) === num(short)).map((r) => r.route_id));
+    // "06" is route 6, but a name without a leading number ("DT") matches only itself: num() is Infinity for all of those
+    const ids = new Set(Object.values(d.routes).filter((r) => r.route_short_name === short || (num(short) !== Infinity && num(r.route_short_name) === num(short))).map((r) => r.route_id));
     const dirs = new Map();
     for (const [tid, t] of Object.entries(d.trips)) {
       if (!ids.has(t.route_id) || !(d.tripStops[tid] || []).length) continue;

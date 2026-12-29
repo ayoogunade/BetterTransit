@@ -36,6 +36,8 @@ const api = (p) => fetch(p).then(signedOut).then((r) => {
   return r.json();
 });
 const post = (p, body) => fetch(p, { method: 'POST', body: JSON.stringify(body) }).then(signedOut);
+// for push watches: a 400 (bad stop, bad places...) must fail like a network error, not read as "alerts on"
+const postOk = (p, body) => post(p, body).then((r) => { if (!r.ok) throw new Error(r.status); return r; });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (s) => parseInt(s, 10);
 // Lucide icons as inline SVG (paths generated into icons-data.js by `npm run icons`). They follow the text colour and size (1em).
@@ -348,6 +350,7 @@ const pinOf = (id) => pins.find((p) => p.id === id);
 const stopName = (s) => pinOf(s.id)?.nick || s.name;
 const atStop = (id, route) => { const r = pinOf(id)?.routes; return routeOn(route) && (!r || r.includes(route)); };
 const toggleStopPin = (s) => {
+  if (isStopPinned(s) && stopAlerts[s.id]) setStopAlert(s.id, null); // like the X: "every bus" alerts are for pinned stops only, and couldn't be turned off once unpinned
   pins = isStopPinned(s) ? pins.filter((p) => p.id !== s.id) : [...pins, { id: s.id, name: s.name, lat: s.lat, lon: s.lon }];
   store.set('pins', pins); refreshPins();
 };
@@ -541,7 +544,7 @@ async function toggleWatch(w) {
     const sub = await getSub(!on);
     if (!sub) return;
     if (on) { await post('/api/push/unwatch', { sub, stopId: w.stopId, alightStopId: w.alightStopId, ride: w.ride, tripId: w.tripId }); watching.delete(k); }
-    else { await post('/api/push/watch', { ...w, minutes, sub }); watching.add(k); toast(w.ride ? `Will tell you when ${w.stopName} is next` : `Will notify ${minutes} min before`); }
+    else { await postOk('/api/push/watch', { ...w, minutes, sub }); watching.add(k); toast(w.ride ? `Will tell you when ${w.stopName} is next` : `Will notify ${minutes} min before`); }
     store.set('watching', [...watching]);
   } catch (err) { pushFail(err); }
 }
@@ -555,7 +558,7 @@ async function setStopAlert(id, mins) {
     const sub = await getSub(!!mins);
     if (!sub && mins) return;
     if (!mins) { if (sub) await post('/api/push/unwatch', { sub, stopId: id }); delete stopAlerts[id]; } // no sub here: the alert came from another device, just drop it
-    else { const was = stopAlerts[id]; await post('/api/push/watch', { ...stopWatch(id), minutes: mins, sub }); stopAlerts[id] = mins; if (!was) toast(`Alerts on: ${mins} min before every bus`); }
+    else { const was = stopAlerts[id]; await postOk('/api/push/watch', { ...stopWatch(id), minutes: mins, sub }); stopAlerts[id] = mins; if (!was) toast(`Alerts on: ${mins} min before every bus`); }
     store.set('stopAlerts', stopAlerts); store.set('alertsHere', Object.keys(stopAlerts));
   } catch (err) { pushFail(err); }
 }
@@ -568,7 +571,7 @@ async function mirrorWatches(hereKey, wanted, gone, create = false) {
     const sub = await getSub(create);
     if (!sub) return false;
     for (const id of store.get(hereKey, [])) if (!(id in wanted)) await post('/api/push/unwatch', { sub, ...gone(id) });
-    for (const w of Object.values(wanted)) await post('/api/push/watch', { ...w, sub });
+    for (const w of Object.values(wanted)) await postOk('/api/push/watch', { ...w, sub });
     store.set(hereKey, Object.keys(wanted));
     return true;
   } catch { return false; }
@@ -621,7 +624,7 @@ function openAlertSheet(stop, arrivals) {
 // (plus anything on the card now), so a route that isn't running this hour can still be chosen.
 function openStopEditSheet(id) {
   const p = pinOf(id); if (!p) return;
-  let nick = p.nick || '', routes = null, sel = null, failed = false;
+  let nick = p.nick || '', routes = null, sel = null, failed = false, touched = false;
   const { el, close } = sheetShell('', { mini: true });
   const routeRows = () => routes.map((r) => { const on = sel.has(r.route); return `<div class="sg ${on ? '' : 'off'}" role="button" tabindex="0" aria-pressed="${on}" data-r="${esc(r.route)}">${badge(r.route, r.color)}<span class="t"><b>${esc(r.heads.join(' · '))}</b></span><span class="mark ${on ? 'on' : ''}">${on ? icon('check') : ''}</span></div>`; }).join('')
     || emptyMsg('No buses stop here today.');
@@ -652,12 +655,12 @@ function openStopEditSheet(id) {
     if (e.target.closest('[data-close]')) return close();
     if (e.target.closest('[data-retry]')) return load();
     const row = e.target.closest('[data-r]');
-    if (row) { const k = row.dataset.r; sel.has(k) ? sel.delete(k) : sel.add(k); return draw(); }
+    if (row) { touched = true; const k = row.dataset.r; sel.has(k) ? sel.delete(k) : sel.add(k); return draw(); }
     if (!e.target.closest('[data-save]')) return;
     if (sel && !sel.size) return toast('Pick at least one route');
     const n = nick.trim();
     if (n && n !== p.name) p.nick = n; else delete p.nick;
-    if (sel) { if (routes.every((r) => sel.has(r.route))) delete p.routes; else p.routes = [...sel]; }
+    if (sel && touched) { if (routes.every((r) => sel.has(r.route))) delete p.routes; else p.routes = [...sel]; } // only today's routes are listed: an untouched filter must survive a save on a day one of them doesn't run
     store.set('pins', pins); renderPins();
     if (stopAlerts[id]) syncStopAlerts(); // its standing alert follows the new routes and name
     close(); toast('Stop saved');
@@ -920,7 +923,7 @@ async function keepAwake() {
   const want = riding() && !document.hidden;
   if (want && !wakeLock && !waking && navigator.wakeLock) {
     waking = true;
-    try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.onrelease = () => { wakeLock = null; }; } catch {}
+    try { const lock = await navigator.wakeLock.request('screen'); wakeLock = lock; lock.onrelease = () => { if (wakeLock === lock) wakeLock = null; }; } catch {} // a late release of the old lock must not orphan this one
     waking = false;
   } else if (!want && wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
 }
